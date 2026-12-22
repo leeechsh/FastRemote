@@ -1,19 +1,19 @@
 #!/bin/bash
-# uulan.pkg runs this as root after it put uulan.app into /Applications ($2).
+# FastRemote.pkg runs this as root after it put FastRemote.app into /Applications ($2).
 #
 #  - Screen Recording and Accessibility: macOS gives them to an app's code signature, not to its
-#    name. Release builds are signed with uulan's own certificate, so an update keeps them. When
+#    name. Release builds are signed with FastRemote's own certificate, so an update keeps them. When
 #    the new build is signed differently from the copy it replaced (an ad-hoc build: the first
 #    0.4.0 package and older ones), the old permissions no longer apply, yet System Settings
-#    still shows uulan switched on; capture and input just fail. Clearing them makes uulan ask
+#    still shows FastRemote switched on; capture and input just fail. Clearing them makes FastRemote ask
 #    again, the same as on a first install.
-#  - Starts uulan for the signed-in user: in the menu bar again if it was running before the
+#  - Starts FastRemote for the signed-in user: in the menu bar again if it was running before the
 #    update, with its window after a first install from the Installer app.
 set -u
-state=/var/run/uulan-install
-app="${2:-/Applications}/uulan.app"
+state=/var/run/FastRemote-install
+app="${2:-/Applications}/FastRemote.app"
 id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null)
-id=${id:-io.github.jizizr.uulan}
+id=${id:-io.github.leeechsh.fastremote}
 
 user=$(stat -f %Su /dev/console 2>/dev/null)
 uid=$(id -u "$user" 2>/dev/null)

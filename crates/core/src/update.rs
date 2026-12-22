@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 /// GitHub 的发布列表（新的在前；正式版、手机版和 nightly 都在里面）。
-pub const RELEASES_URL: &str = "https://api.github.com/repos/jizizr/uulan/releases?per_page=40";
+pub const RELEASES_URL: &str = "https://api.github.com/repos/leeechsh/FastRemote/releases?per_page=40";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
@@ -359,7 +359,7 @@ mod tests {
     fn release(tag: &str, prerelease: bool, body: &str) -> serde_json::Value {
         serde_json::json!({
             "tag_name": tag,
-            "html_url": format!("https://github.com/jizizr/uulan/releases/tag/{tag}"),
+            "html_url": format!("https://github.com/leeechsh/FastRemote/releases/tag/{tag}"),
             "draft": false,
             "prerelease": prerelease,
             "body": body,
@@ -370,7 +370,7 @@ mod tests {
     fn nightly_body(desktop: &str, android: &str) -> String {
         format!(
             "滚动测试版\n\n| 平台 | 最新构建提交 | 更新时间 (UTC) | 文件 |\n|---|---|---|---|\n\
-             | 桌面端 | [`{desktop}`](https://github.com/jizizr/uulan/commit/{desktop}aaaa) | 2026-12-08 08:37 | x <!-- nightly:desktop --> |\n\
+             | 桌面端 | [`{desktop}`](https://github.com/leeechsh/FastRemote/commit/{desktop}aaaa) | 2026-12-08 08:37 | x <!-- nightly:desktop --> |\n\
              | Android | {android} | — | y <!-- nightly:android --> |\n\
              | iOS | 尚未构建 | — | z <!-- nightly:ios --> |\n"
         )
@@ -380,7 +380,7 @@ mod tests {
         serde_json::json!([
             release("nightly", true, &nightly_body("7902c18", "[`1234567`](https://x/commit/1234567)")),
             release("v0.5.0-beta", true, ""),
-            release("v0.4.0", false, "## 功能\n\n- 系统服务\n- 传文件\n\n## 下载\n\n- `uulan.pkg`：Mac\n- 隐私屏\n- 第四条"),
+            release("v0.4.0", false, "## 功能\n\n- 系统服务\n- 传文件\n\n## 下载\n\n- `FastRemote.pkg`：Mac\n- 隐私屏\n- 第四条"),
             release("ios-v0.1.0", false, ""),
             release("android-v0.2.0", false, "## 功能\n\n- 触控板拖拽"),
             release("android-v0.1.0", false, ""),
@@ -394,7 +394,7 @@ mod tests {
         let u = check(&list(), Channel::Desktop, "0.3.0").unwrap().unwrap();
         assert_eq!(u.version, "0.4.0");
         assert!(!u.nightly);
-        assert_eq!(u.url, "https://github.com/jizizr/uulan/releases/tag/v0.4.0");
+        assert_eq!(u.url, "https://github.com/leeechsh/FastRemote/releases/tag/v0.4.0");
         assert_eq!(u.date, "2026-12-07");
         // The download lines are skipped; three points at most.
         assert_eq!(u.notes, ["系统服务", "传文件", "隐私屏"]);
@@ -414,7 +414,7 @@ mod tests {
         assert_eq!(check(&list(), Channel::Desktop, "0.4.0-nightly (7902c18)").unwrap(), None);
         let u = check(&list(), Channel::Desktop, "0.4.0-nightly (c103bfa)").unwrap().unwrap();
         assert_eq!((u.version.as_str(), u.nightly, u.label()), ("7902c18", true, "测试版 7902c18".to_string()));
-        assert_eq!(u.url, "https://github.com/jizizr/uulan/releases/tag/nightly");
+        assert_eq!(u.url, "https://github.com/leeechsh/FastRemote/releases/tag/nightly");
         // The date is the row's build time, not the release's published_at (the day nightly was first published).
         assert_eq!(u.date, "2026-12-08");
         // Each platform reads its own row; a platform not built yet has nothing to offer.
@@ -442,37 +442,37 @@ mod tests {
         let json = serde_json::json!([
             {
                 "tag_name": "v0.5.0",
-                "html_url": "https://github.com/jizizr/uulan/releases/tag/v0.5.0",
+                "html_url": "https://github.com/leeechsh/FastRemote/releases/tag/v0.5.0",
                 "draft": false,
                 "prerelease": false,
                 "body": "",
                 "published_at": "2026-12-20T00:00:00Z",
                 "assets": [
                     {
-                        "name": "uulan-windows-x64-setup.exe",
-                        "browser_download_url": "https://github.com/jizizr/uulan/releases/download/v0.5.0/uulan-windows-x64-setup.exe"
+                        "name": "FastRemote-windows-x64-setup.exe",
+                        "browser_download_url": "https://github.com/leeechsh/FastRemote/releases/download/v0.5.0/FastRemote-windows-x64-setup.exe"
                     },
                     {
                         "name": "SHA256SUMS",
-                        "browser_download_url": "https://github.com/jizizr/uulan/releases/download/v0.5.0/SHA256SUMS"
+                        "browser_download_url": "https://github.com/leeechsh/FastRemote/releases/download/v0.5.0/SHA256SUMS"
                     }
                 ]
             },
             {
                 "tag_name": "nightly",
-                "html_url": "https://github.com/jizizr/uulan/releases/tag/nightly",
+                "html_url": "https://github.com/leeechsh/FastRemote/releases/tag/nightly",
                 "draft": false,
                 "prerelease": true,
                 "body": nightly_body("abcdef1", "尚未构建"),
                 "published_at": "2026-12-20T00:00:00Z",
                 "assets": [
                     {
-                        "name": "uulan-macos-arm64-nightly.pkg",
-                        "browser_download_url": "https://github.com/jizizr/uulan/releases/download/nightly/uulan-macos-arm64-nightly.pkg"
+                        "name": "FastRemote-macos-arm64-nightly.pkg",
+                        "browser_download_url": "https://github.com/leeechsh/FastRemote/releases/download/nightly/FastRemote-macos-arm64-nightly.pkg"
                     },
                     {
                         "name": "SHA256SUMS-desktop",
-                        "browser_download_url": "https://github.com/jizizr/uulan/releases/download/nightly/SHA256SUMS-desktop"
+                        "browser_download_url": "https://github.com/leeechsh/FastRemote/releases/download/nightly/SHA256SUMS-desktop"
                     }
                 ]
             }
@@ -481,40 +481,40 @@ mod tests {
 
         let stable = check(&json, Channel::Desktop, "0.4.0").unwrap().unwrap();
         assert_eq!(
-            stable.asset_url("uulan-windows-x64-setup.exe"),
-            Some("https://github.com/jizizr/uulan/releases/download/v0.5.0/uulan-windows-x64-setup.exe")
+            stable.asset_url("FastRemote-windows-x64-setup.exe"),
+            Some("https://github.com/leeechsh/FastRemote/releases/download/v0.5.0/FastRemote-windows-x64-setup.exe")
         );
         assert_eq!(
             stable.checksums_url(),
-            Some("https://github.com/jizizr/uulan/releases/download/v0.5.0/SHA256SUMS")
+            Some("https://github.com/leeechsh/FastRemote/releases/download/v0.5.0/SHA256SUMS")
         );
 
         let nightly = check(&json, Channel::Desktop, "0.4.0-nightly (1111111)").unwrap().unwrap();
         assert_eq!(
-            nightly.asset_url("uulan-macos-arm64-nightly.pkg"),
-            Some("https://github.com/jizizr/uulan/releases/download/nightly/uulan-macos-arm64-nightly.pkg")
+            nightly.asset_url("FastRemote-macos-arm64-nightly.pkg"),
+            Some("https://github.com/leeechsh/FastRemote/releases/download/nightly/FastRemote-macos-arm64-nightly.pkg")
         );
         assert_eq!(
             nightly.checksums_url(),
-            Some("https://github.com/jizizr/uulan/releases/download/nightly/SHA256SUMS-desktop")
+            Some("https://github.com/leeechsh/FastRemote/releases/download/nightly/SHA256SUMS-desktop")
         );
 
         let sums = "\
 # comment
 single-word-header
-0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef  uulan-macos-arm64.pkg
-fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *dist/uulan-windows-x64-setup.exe
-badhash  uulan-broken.exe
+0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef  FastRemote-macos-arm64.pkg
+fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *dist/FastRemote-windows-x64-setup.exe
+badhash  FastRemote-broken.exe
 ";
         assert_eq!(
-            parse_sha256(sums, "uulan-macos-arm64.pkg").as_deref(),
+            parse_sha256(sums, "FastRemote-macos-arm64.pkg").as_deref(),
             Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
         );
         assert_eq!(
-            parse_sha256(sums, "uulan-windows-x64-setup.exe").as_deref(),
+            parse_sha256(sums, "FastRemote-windows-x64-setup.exe").as_deref(),
             Some("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210")
         );
-        assert_eq!(parse_sha256(sums, "uulan-broken.exe"), None);
+        assert_eq!(parse_sha256(sums, "FastRemote-broken.exe"), None);
         assert_eq!(parse_sha256(sums, "missing.pkg"), None);
     }
 

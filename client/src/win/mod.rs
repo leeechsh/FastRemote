@@ -377,7 +377,7 @@ unsafe extern "system" fn veh_handler(info: *mut EXCEPTION_POINTERS) -> i32 {
 }
 
 fn crash_log_path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("uulan").join("crash.log"))
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("FastRemote").join("crash.log"))
 }
 
 fn open_crash_log() {
@@ -481,7 +481,7 @@ static PANIC_HOOK_SET: OnceLock<()> = OnceLock::new();
 static MF_INIT_LOCK: Mutex<()> = Mutex::new(());
 
 fn log_path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("uulan").join("client.log"))
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("FastRemote").join("client.log"))
 }
 
 pub(crate) fn log_reset() {
@@ -662,7 +662,7 @@ impl Shared {
 
 pub fn error_box(msg: &str) {
     unsafe {
-        MessageBoxW(None, &HSTRING::from(msg), &HSTRING::from("uulan"), MB_ICONERROR | MB_OK);
+        MessageBoxW(None, &HSTRING::from(msg), &HSTRING::from("FastRemote"), MB_ICONERROR | MB_OK);
     }
 }
 

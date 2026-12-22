@@ -1,22 +1,22 @@
 #!/bin/bash
-# uulan.pkg runs this as root before it puts uulan.app into /Applications ($2).
+# FastRemote.pkg runs this as root before it puts FastRemote.app into /Applications ($2).
 #
-#  - Quits every running uulan: the copy about to be replaced, and one started from a zip
+#  - Quits every running FastRemote: the copy about to be replaced, and one started from a zip
 #    somewhere else (the menu bar would show two, and the second finds the ports taken).
 #    postinstall starts the new one again if one was running.
 #  - Notes the code-signing requirement of the copy in /Applications: macOS ties the Screen
 #    Recording and Accessibility permissions to it (postinstall compares it with the new one).
 set -u
-state=/var/run/uulan-install
+state=/var/run/FastRemote-install
 rm -rf "$state"
 mkdir -m 700 "$state" || exit 0
-app="${2:-/Applications}/uulan.app"
+app="${2:-/Applications}/FastRemote.app"
 
 if [ -d "$app" ]; then
   codesign -d -r- "$app" 2>/dev/null | sed -n 's/^#* *designated => //p' > "$state/old-requirement"
 fi
 
-pat='/uulan\.app/Contents/MacOS/uulan( |$)'
+pat='/FastRemote\.app/Contents/MacOS/FastRemote( |$)'
 if pgrep -f "$pat" >/dev/null; then
   touch "$state/was-running"
   pkill -f "$pat"

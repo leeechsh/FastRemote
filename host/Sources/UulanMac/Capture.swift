@@ -101,7 +101,7 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             throw HostError.capture("SCShareableContent timed out")
         }
         guard let result else {
-            throw HostError.capture("SCShareableContent failed: \(failure?.localizedDescription ?? "?") (grant uulan Screen Recording permission)")
+            throw HostError.capture("SCShareableContent failed: \(failure?.localizedDescription ?? "?") (grant FastRemote Screen Recording permission)")
         }
         return result
     }
@@ -348,7 +348,7 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             throw HostError.capture("startCapture timed out")
         }
         if let e = startError {
-            throw HostError.capture("startCapture failed: \(e.localizedDescription) (grant uulan Screen Recording permission)")
+            throw HostError.capture("startCapture failed: \(e.localizedDescription) (grant FastRemote Screen Recording permission)")
         }
     }
 

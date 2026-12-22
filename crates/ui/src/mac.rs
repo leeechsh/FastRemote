@@ -124,14 +124,14 @@ fn session(cx: &mut App, cmd: &str) {
 fn set_menus(in_session: bool, swap_enabled: bool, cx: &mut App) {
     let off = !in_session;
     cx.set_menus([
-        Menu::new("uulan").items([
+        Menu::new("FastRemote").items([
             MenuItem::action("打开主窗口", OpenMain),
             MenuItem::separator(),
-            MenuItem::action("隐藏 uulan", HideApp),
+            MenuItem::action("隐藏 FastRemote", HideApp),
             MenuItem::action("隐藏其他", HideOthers),
             MenuItem::action("全部显示", ShowAll),
             MenuItem::separator(),
-            MenuItem::action("退出 uulan", Quit),
+            MenuItem::action("退出 FastRemote", Quit),
         ]),
         Menu::new("远程").items([
             MenuItem::action("全屏", SessionFullscreen).disabled(off),

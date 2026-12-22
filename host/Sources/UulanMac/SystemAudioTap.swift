@@ -23,12 +23,12 @@ final class SystemAudioTap {
                                              UInt32(MemoryLayout.size(ofValue: pid)), &pid, &size, &me), "process lookup")
         guard me != 0 else { throw HostError.capture("no audio process to exclude") }
         let desc = CATapDescription(stereoGlobalTapButExcludeProcesses: [me])
-        desc.name = "uulan"
+        desc.name = "FastRemote"
         desc.isPrivate = true
         desc.muteBehavior = .unmuted
         try check(AudioHardwareCreateProcessTap(desc, &tap), "tap")
         let config: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "uulan",
+            kAudioAggregateDeviceNameKey: "FastRemote",
             kAudioAggregateDeviceUIDKey: UUID().uuidString,
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceTapAutoStartKey: true,

@@ -132,7 +132,7 @@ fn settings_xml(s: Spec) -> String {
     }
     format!(
         "<?xml version='1.0' encoding='utf-8'?>
-<!-- Written by uulan for its virtual monitor (client/src/host/vdisplay.rs): each session rewrites it. -->
+<!-- Written by FastRemote for its virtual monitor (client/src/host/vdisplay.rs): each session rewrites it. -->
 <vdd_settings>
   <monitors><count>1</count></monitors>
   <gpu><friendlyname>default</friendlyname></gpu>
@@ -351,7 +351,7 @@ const VDD_BORROWED: &str = "VddBorrowed";
 fn remember(name: &str, text: Option<&str>) {
     unsafe {
         let mut key = HKEY::default();
-        if RegCreateKeyExW(HKEY_LOCAL_MACHINE, windows::core::w!(r"Software\uulan"), 0, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, None, &mut key, None).is_err() {
+        if RegCreateKeyExW(HKEY_LOCAL_MACHINE, windows::core::w!(r"Software\FastRemote"), 0, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, None, &mut key, None).is_err() {
             return;
         }
         let name = wide(name);
@@ -370,7 +370,7 @@ fn remember(name: &str, text: Option<&str>) {
 fn remembered(name: &str) -> Option<String> {
     unsafe {
         let mut key = HKEY::default();
-        RegOpenKeyExW(HKEY_LOCAL_MACHINE, windows::core::w!(r"Software\uulan"), 0, KEY_READ, &mut key).ok().ok()?;
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, windows::core::w!(r"Software\FastRemote"), 0, KEY_READ, &mut key).ok().ok()?;
         let mut buf = [0u16; 1024];
         let mut len = (buf.len() * 2) as u32;
         let name = wide(name);
@@ -412,7 +412,7 @@ pub fn status() -> Status {
 
 fn not_installed() -> String {
     match remembered(VDD_ERROR) {
-        _ if super::service::state().is_none() => "没有装 uulan 系统服务，虚拟显示器驱动随它一起装".into(),
+        _ if super::service::state().is_none() => "没有装 FastRemote 系统服务，虚拟显示器驱动随它一起装".into(),
         Some(e) => format!("虚拟显示器驱动没有装上：{e}"),
         None => "虚拟显示器驱动没有装上".into(),
     }
@@ -476,7 +476,7 @@ pub fn install(src: &Path, previous: Option<&Path>) -> Result<()> {
                 list.0,
                 PCWSTR(wide(DEVICE).as_ptr()),
                 &GUID_DEVCLASS_DISPLAY,
-                PCWSTR(wide("uulan 虚拟显示器").as_ptr()),
+                PCWSTR(wide("FastRemote 虚拟显示器").as_ptr()),
                 HWND::default(),
                 DICD_GENERATE_ID,
                 Some(&mut d),
@@ -771,7 +771,7 @@ unsafe fn turn_on(spec: Spec) -> Result<Shown> {
     let (set, found) = find()?;
     let ours = found.ours.as_ref().filter(|d| enabled(&d.data)).map(|d| d.id.clone());
     let Some(d) = found.choose() else {
-        let fix = if super::service::state().is_some() { "；在那台电脑的 uulan「本机」页点「重新安装」" } else { "" };
+        let fix = if super::service::state().is_some() { "；在那台电脑的 FastRemote「本机」页点「重新安装」" } else { "" };
         bail!("{}{fix}", not_installed());
     };
     let on = enabled(&d.data);

@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WNDCLASSW,
 };
 
-const CLASS: PCWSTR = w!("uulan-app-instance");
+const CLASS: PCWSTR = w!("FastRemote-app-instance");
 /// COPYDATASTRUCT.dwData of a forwarded command line ("ULN1").
 const ARGS_TAG: usize = 0x554C_4E31;
 
@@ -45,7 +45,7 @@ static RELEASED: AtomicBool = AtomicBool::new(false);
 /// False: an app already runs in this session and has been handed `args`; exit.
 pub fn claim(args: &[String]) -> bool {
     unsafe {
-        match CreateMutexW(None, false, w!("Local\\uulan-app")) {
+        match CreateMutexW(None, false, w!("Local\\FastRemote-app")) {
             Ok(mutex) => {
                 if GetLastError() != ERROR_ALREADY_EXISTS {
                     RELEASED.store(false, SeqCst);

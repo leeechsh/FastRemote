@@ -68,7 +68,7 @@ pub fn open_installed(args: &[String]) -> bool {
         return false;
     }
     let Some(dir) = super::host::service::setup_dir() else { return false };
-    let installed = dir.join("uulan.exe");
+    let installed = dir.join("FastRemote.exe");
     let Ok(me) = std::env::current_exe() else { return false };
     if !installed.exists() || me.canonicalize().ok() == installed.canonicalize().ok() {
         return false;
@@ -91,7 +91,7 @@ fn others() -> Vec<u32> {
         while ok {
             let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
             let name = String::from_utf16_lossy(&e.szExeFile[..n]);
-            if name.eq_ignore_ascii_case("uulan.exe") && e.th32ProcessID != me {
+            if name.eq_ignore_ascii_case("FastRemote.exe") && e.th32ProcessID != me {
                 out.push(e.th32ProcessID);
             }
             ok = Process32NextW(snap, &mut e).is_ok();
@@ -201,7 +201,7 @@ pub fn launch_unelevated(args: &[String]) -> Result<()> {
             &mut pi,
         );
         let _ = CloseHandle(primary);
-        r.context("starting uulan as the signed-in user")?;
+        r.context("starting FastRemote as the signed-in user")?;
         let _ = CloseHandle(pi.hThread);
         let _ = CloseHandle(pi.hProcess);
     }

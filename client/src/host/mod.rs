@@ -83,7 +83,7 @@ pub(crate) fn open_log_at(path: &std::path::Path) {
 
 fn open_log_named(name: &str) {
     if let Ok(dir) = std::env::var("APPDATA") {
-        let dir = std::path::Path::new(&dir).join("uulan");
+        let dir = std::path::Path::new(&dir).join("FastRemote");
         let _ = std::fs::create_dir_all(&dir);
         if let Ok(f) = std::fs::File::create(dir.join(name)) {
             *LOG.lock().unwrap() = Some(f);
@@ -395,7 +395,7 @@ pub fn start(opts: HostOptions) -> Result<Arc<Server>> {
             max_fps: opts.max_fps,
             max_kbps: opts.max_kbps,
             // Every 500 ms interval and change, next to host.log (for tuning; 20 MiB × 3 at most).
-            telemetry_log: std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("uulan").join("telemetry.jsonl")),
+            telemetry_log: std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("FastRemote").join("telemetry.jsonl")),
             ..Default::default()
         },
     )?;

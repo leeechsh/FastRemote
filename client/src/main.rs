@@ -36,9 +36,9 @@ use session::{SessionCtl, SessionEnd, SessionRequest};
 use std::sync::Arc;
 
 const USAGE: &str = "\
-usage: uulan                      open the main window
-       uulan --background         start in the tray / menu bar only
-       uulan <host-ip> [options]  open it and connect right away
+usage: FastRemote                      open the main window
+       FastRemote --background         start in the tray / menu bar only
+       FastRemote <host-ip> [options]  open it and connect right away
 
   --port N            control port on the host (default 47800; UDP uses N+1)
   --password PW       host password (default: the one saved by the launcher)
@@ -64,23 +64,23 @@ usage: uulan                      open the main window
   --headless          receive and print stats only (no window)
   --dump FILE         with --headless: write the elementary stream to FILE
   --seconds N         with --headless: exit after N seconds
-  --discover          list uulan hosts on the LAN and exit
+  --discover          list FastRemote hosts on the LAN and exit
 
-       uulan --host --password PW [--port N]
+       FastRemote --host --password PW [--port N]
                       share this computer's screen without the main window
-       uulan --install-service | --uninstall-service [--quiet]
+       FastRemote --install-service | --uninstall-service [--quiet]
                       (Windows, as administrator) the system service that lets the viewer
                       see and use the lock screen, the sign-in screen and UAC prompts
                       (--quiet: errors only on stderr, no message box; the setup program)
-       uulan --set-autostart on|off
+       FastRemote --set-autostart on|off
                       (Windows, as administrator) start in the tray when anyone signs in
-       uulan --host-probe
+       FastRemote --host-probe
                       list displays and hardware encoders, then exit
-       uulan --decode-test FILE.h265 [--drop N,N...]
-       uulan --decode-test FILE.h264 --size WxH
+       FastRemote --decode-test FILE.h265 [--drop N,N...]
+       FastRemote --decode-test FILE.h264 --size WxH
                       decode an HEVC file with Media Foundation and with the built-in
                       D3D11VA decoder, compare the pictures and the decode times
-       uulan --selftest [SECONDS]
+       FastRemote --selftest [SECONDS]
                       (macOS) this Mac's host and viewer against each other over 127.0.0.1:
                       no window, no input; exit code 0 = passed (tools/selftest-mac.sh)
 
@@ -119,7 +119,7 @@ fn parse_args(args: Vec<String>) -> Result<Option<Cli>> {
             "--discover" => {
                 let found = discovery::discover(port, std::time::Duration::from_millis(1500));
                 if found.is_empty() {
-                    println!("no uulan hosts found");
+                    println!("no FastRemote hosts found");
                 }
                 for f in found {
                     println!("{}:{}  {}  (v{})", f.addr, f.port, f.name, f.version);
@@ -445,9 +445,9 @@ fn service_command(args: &[String]) -> Option<Result<()>> {
         }
         "--launch-unelevated" => setup::launch_unelevated(&args[1..]),
         "--install-service" => service::install().map(|()| {
-            setup::log_line(false, &format!("uulan 系统服务已安装并启动：{}", service::installed_exe().display()));
+            setup::log_line(false, &format!("FastRemote 系统服务已安装并启动：{}", service::installed_exe().display()));
         }),
-        "--uninstall-service" => service::uninstall().map(|()| setup::log_line(false, "uulan 系统服务已卸载")),
+        "--uninstall-service" => service::uninstall().map(|()| setup::log_line(false, "FastRemote 系统服务已卸载")),
         "--set-autostart" => autostart::set_machine(args.get(1).is_some_and(|a| a == "on")),
         "--service" => service::run_service(),
         "--system-host" => service::run_system_host(),

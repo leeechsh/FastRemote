@@ -1,4 +1,8 @@
-# uulan
+# FastRemote
+
+> FastRemote 基于 [jizizr/uulan](https://github.com/jizizr/uulan)（MIT 许可）修改，单独发布和更新。通信协议相同，可以和 uulan
+> 互相连接；但两者用同样的端口，同一台电脑上不要同时运行。第一次打开时会读入 uulan 的设置和设备列表。
+> 手机端仍叫 uulan，代码里的 crate 和函数名也沿用 uulan，方便合并上游的改动。
 
 局域网里用的远程桌面，Windows 和 macOS 可以互相控制。只做局域网直连，不经过服务器，
 目标是把延迟压到感觉不出隔了一层：写代码、看视频、玩游戏都能用。
@@ -110,7 +114,7 @@ H.264 的整幅编码更慢（4K 一帧约 20 ms），差距也更大（实机�
 
 - `crates/core`：协议、设置、设备发现、控制端的网络会话（Rust，两端共用）。
 - `crates/ui`：主窗口（设备、本机、设置）和托盘，用 GPUI 写，两端共用。
-- `client`：程序本体 `uulan`。Windows 的控制端在 `client/src/win`，被控端在 `client/src/host`。
+- `client`：程序本体 `FastRemote`。Windows 的控制端在 `client/src/win`，被控端在 `client/src/host`。
 - `crates/mobile-ffi`：控制端连接的 C 接口（Android 还有 JNI），Mac 版和手机端共用。
 - `host`：Mac 的被控端和控制端窗口（Swift），编成静态库，由 `client/build.rs` 链进同一个程序。
   Mac 控制端的连接也是 `crates/core` 那份，Swift 经 `crates/mobile-ffi`（C 头文件
@@ -135,7 +139,7 @@ H.264 的整幅编码更慢（4K 一帧约 20 ms），差距也更大（实机�
   两条路径都能把 IOSurface 直接交给 VideoToolbox。流比屏幕小的时候，先按全尺寸采集，
   再用 Metal 做面积平均缩小，保留 HiDPI 文字细节。
   高刷新率下，macOS 14.2 及以上优先用 Core Audio 单独采集系统声音。首次使用时，系统可能会询问
-  是否允许 uulan 录制系统音频，等待授权期间画面仍可用。旧系统或音频设备格式不兼容时，
+  是否允许 FastRemote 录制系统音频，等待授权期间画面仍可用。旧系统或音频设备格式不兼容时，
   由 SCK 采集声音。设置 `UULAN_AUDIO=sck` 可单独切换声音采集方式。
 - **Windows**：DXGI Desktop Duplication 采集，D3D11 视频处理器一次完成缩放和 BGRA → NV12（BT.709 limited），
   纹理直接喂给硬件编码器。D3D11 设备建在驱动这块屏的显卡上（双显卡笔记本跨卡复制会失败），会话之间复用。
@@ -242,20 +246,20 @@ H.264 的整幅编码更慢（4K 一帧约 20 ms），差距也更大（实机�
 ### 测什么，怎么测
 
 - **分阶段延迟。** 控制端每 500 ms 回报一次遥测：采集等待、编码、采集到发出、网络、重组、排队、解码、显示，
-  各自的平均值和 p95，以及丢包、NACK、丢帧。Mac 被控端把它写进 `~/Library/Logs/uulan/telemetry.jsonl`
+  各自的平均值和 p95，以及丢包、NACK、丢帧。Mac 被控端把它写进 `~/Library/Logs/FastRemote/telemetry.jsonl`
   （每份 20 MiB，保留 3 份）。
 - **端到端延迟** = 被控端采集到这一帧的时间 → 控制端显示完成的时间。两端的时钟用 ping/pong 对齐
   （和 NTP 一样的算法，取 RTT 最小的那次），不包括显示器自己的扫描和响应时间。
-- **玻璃到玻璃。** 在被控端打开 `tools/latency-test.html`，在控制端通过 uulan 看它，用手机把两块屏幕拍进同一张
+- **玻璃到玻璃。** 在被控端打开 `tools/latency-test.html`，在控制端通过 FastRemote 看它，用手机把两块屏幕拍进同一张
   照片，两个毫秒数之差就是包括显示器在内的真实延迟。
-- **只收流不显示。** `uulan <IP> --password <密码> --headless --seconds 10` 打印帧率、延迟和丢包，
+- **只收流不显示。** `FastRemote <IP> --password <密码> --headless --seconds 10` 打印帧率、延迟和丢包，
   加 `--dump 文件` 保存码流。Mac 上也能跑，用来单测网络和被控端。
 - **注入丢包。** 设环境变量 `UULAN_DROP=5`，控制端随机丢掉 5% 的视频包，用来验证重传。
-- **Windows 解码器对比。** `uulan.exe --decode-test 码流.h265 [--drop 30,31]` 用 Media Foundation 和自带解码器
+- **Windows 解码器对比。** `FastRemote.exe --decode-test 码流.h265 [--drop 30,31]` 用 Media Foundation 和自带解码器
   解同一段码流，逐像素比对，并打印解码耗时。H.264 用 `--decode-test 码流.h264 --size 宽x高`，检查局部更新用的解码器
   是不是每帧当场出画面，并打印画面校验和。
-- **Windows 切屏压测。** `uulan.exe --host-switch-test [轮数] [毫秒]` 不连控制端，反复在各块屏之间开关流水线，
-  结果写到 `%APPDATA%\uulan\switch-test.log`（要在交互桌面里运行，SSH 里抓不到屏幕）。
+- **Windows 切屏压测。** `FastRemote.exe --host-switch-test [轮数] [毫秒]` 不连控制端，反复在各块屏之间开关流水线，
+  结果写到 `%APPDATA%\FastRemote\switch-test.log`（要在交互桌面里运行，SSH 里抓不到屏幕）。
 
 ### 结果：Mac 被控，Windows 控制，日常使用
 
@@ -296,21 +300,21 @@ Mac 走 Wi-Fi。2560×1440：采集 145–198 fps，编码平均 4.0 ms，采集
 
 ### 下载
 
-在 [Releases](https://github.com/jizizr/uulan/releases) 下载：
+在 [Releases](https://github.com/leeechsh/FastRemote/releases) 下载：
 
-- `uulan-macos-arm64.pkg`（Apple 芯片）、`uulan-macos-x64.pkg`（Intel 芯片）：macOS 14 以上的 Mac，安装和**更新**都用它：先退出正在运行的
-  uulan（远程会话会断开），装到「应用程序」，再自动打开（原来在菜单栏里跑着的，装好后照样回到菜单栏）。
+- `FastRemote-macos-arm64.pkg`（Apple 芯片）、`FastRemote-macos-x64.pkg`（Intel 芯片）：macOS 14 以上的 Mac，安装和**更新**都用它：先退出正在运行的
+  FastRemote（远程会话会断开），装到「应用程序」，再自动打开（原来在菜单栏里跑着的，装好后照样回到菜单栏）。
   它没有 Apple 开发者签名，第一次打开会被拦，到「系统设置 → 隐私与安全性」里点「仍要打开」。
 
-  macOS 的「屏幕录制」「辅助功能」权限认的是签名。发布版用 uulan 自己的证书签名（不是 Apple 开发者签名，所以第一次
+  macOS 的「屏幕录制」「辅助功能」权限认的是签名。发布版用 FastRemote 自己的证书签名（不是 Apple 开发者签名，所以第一次
   打开还是会被拦），每个版本签名一致，更新后授权照样有效，不用重新允许。从签名还不固定的旧版本（最早发布的那份 0.4.0
-  和更早的版本，都是 ad-hoc 签名）更新过来时要再允许一次：pkg 安装时会自动把失效的旧授权清掉，uulan 打开后直接提示。
-- `uulan-windows-x64-setup.exe`：Windows 10 / 11 x64 安装包。默认装到 `C:\Program Files\uulan`，可以换到本机其他 NTFS 硬盘（更新时默认原地更新，换位置就整体搬过去、删掉原来的文件夹）；
+  和更早的版本，都是 ad-hoc 签名）更新过来时要再允许一次：pkg 安装时会自动把失效的旧授权清掉，FastRemote 打开后直接提示。
+- `FastRemote-windows-x64-setup.exe`：Windows 10 / 11 x64 安装包。默认装到 `C:\Program Files\FastRemote`，可以换到本机其他 NTFS 硬盘（更新时默认原地更新，换位置就整体搬过去、删掉原来的文件夹）；
   以前用免安装版的直接装就行，免安装版留下的服务副本会清掉，之后再打开免安装的 exe 会直接打开装好的这份。
   默认装上系统服务与虚拟显示器驱动（锁屏、UAC、无显示器连接、熄屏和隐私屏盖输入法，见[系统服务](#windows-系统服务)）、
-  开机启动和桌面快捷方式，并加一条防火墙规则「uulan」（专用和域网络）。**更新**：直接运行新版安装包或在应用内点「立即更新」，
-  设置和上次的选择都会保留；安装时会关掉正在运行的 uulan（远程会话会断开），原来开着的装好后自动重新启动。**卸载**：
-  「设置 → 应用」里的 uulan，系统服务与虚拟显示器驱动一起卸载，`%APPDATA%\uulan` 里的设置保留。
+  开机启动和桌面快捷方式，并加一条防火墙规则「FastRemote」（专用和域网络）。**更新**：直接运行新版安装包或在应用内点「立即更新」，
+  设置和上次的选择都会保留；安装时会关掉正在运行的 FastRemote（远程会话会断开），原来开着的装好后自动重新启动。**卸载**：
+  「设置 → 应用」里的 FastRemote，系统服务与虚拟显示器驱动一起卸载，`%APPDATA%\FastRemote` 里的设置保留。
 
 Windows 安装包没有代码签名，SmartScreen 提示时点「更多信息 → 仍要运行」。
 
@@ -326,61 +330,61 @@ Windows 安装包没有代码签名，SmartScreen 提示时点「更多信息 �
 
 ### 被控端
 
-1. 打开 uulan，到「本机」页打开「允许被控」，页面上会显示设备名、IP 和密码。
-2. **Mac**：在「系统设置 → 隐私与安全性」里给 uulan 打开「屏幕录制」和「辅助功能」（打开屏幕录制后要退出重开一次）。
-   没有辅助功能权限就只能看、不能控。声音采集包含在屏幕录制权限里。「允许被控」开着但缺权限时，uulan 一打开
+1. 打开 FastRemote，到「本机」页打开「允许被控」，页面上会显示设备名、IP 和密码。
+2. **Mac**：在「系统设置 → 隐私与安全性」里给 FastRemote 打开「屏幕录制」和「辅助功能」（打开屏幕录制后要退出重开一次）。
+   没有辅助功能权限就只能看、不能控。声音采集包含在屏幕录制权限里。「允许被控」开着但缺权限时，FastRemote 一打开
    （包括开机后在菜单栏里启动）就会弹出窗口停在「本机」页，缺的权限排在最上面：点「打开系统设置」打开开关，
-   都打开后点「重新打开 uulan」。
+   都打开后点「重新打开 FastRemote」。
 3. **Windows**：安装包默认勾着「锁屏和 UAC 支持（系统服务）」；如果安装时没勾选，也可以在「本机」页点
    「安装服务」（会弹一次 UAC）补装。装好后由系统服务负责被控，锁屏、登录界面、UAC 弹窗和管理员窗口都能看到、
    能操作，隐私屏能盖住输入法候选框，且支持无显示器连接和熄屏；见下面的[系统服务](#windows-系统服务)。
 4. 防火墙放行 TCP 47800、UDP 47801（媒体）、UDP 47802（设备发现）。系统弹窗询问时选允许即可；Windows 安装包
    和系统服务会自己加好规则。
 
-关掉主窗口后程序留在菜单栏 / 托盘里，仍然可以被连接；点托盘图标（Mac 是菜单栏图标里的「打开 uulan」）回到主窗口，
-再次从开始菜单或桌面图标打开 uulan 也会回到这个正在运行的程序，不会再开一个。不想留在托盘就在「设置 → 程序」里关掉
+关掉主窗口后程序留在菜单栏 / 托盘里，仍然可以被连接；点托盘图标（Mac 是菜单栏图标里的「打开 FastRemote」）回到主窗口，
+再次从开始菜单或桌面图标打开 FastRemote 也会回到这个正在运行的程序，不会再开一个。不想留在托盘就在「设置 → 程序」里关掉
 「关闭窗口时留在托盘」，关窗口就退出。被控期间显示器不会因为闲置熄屏（Mac 和 Windows），
 会话结束后恢复原来的设置。显示器只是睡着时，连上来会先把它叫醒（Windows 上闲置熄屏的显示器有的会从系统里掉线，
 以前要有人碰一下电脑才连得上）。不过有「新型待机」的笔记本熄屏后整台电脑会进入待机、断开网络，这时连不上，
 要在电源设置里把闲置熄屏的时间调长或关掉。要是 Mac 一块能用的显示器都没有（显示器深度待机后
 从系统里掉线、或者拔掉了，macOS 只剩一块 1080p 60 Hz 的占位屏），被控端会按控制端屏幕的分辨率和缩放（不受「传输分辨率上限」限制）建一块
-「uulan 虚拟屏幕」来推流（控制端缩放 150% 以上时建成 HiDPI 的，比如 4K 屏「看起来像 1920×1080」，字和控制端本地一样清楚），会话结束 15 秒后自动移除，
+「FastRemote 虚拟屏幕」来推流（控制端缩放 150% 以上时建成 HiDPI 的，比如 4K 屏「看起来像 1920×1080」，字和控制端本地一样清楚），会话结束 15 秒后自动移除，
 期间重连会继续用这一块。
 
 Windows 被控端也一样：装了系统服务的电脑一块显示器都没有时（显示器深度待机后掉线、拔掉了，或者本来就没接），
-被控端会打开一块「uulan 虚拟显示器」，分辨率和刷新率（最高 144 Hz）跟控制端的屏幕一致，缩放由 Windows 自己定（4K 默认 150%，改过会记住），会话结束
+被控端会打开一块「FastRemote 虚拟显示器」，分辨率和刷新率（最高 144 Hz）跟控制端的屏幕一致，缩放由 Windows 自己定（4K 默认 150%，改过会记住），会话结束
 15 秒后关掉。它用的是开源的 [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver)
 （MIT，SignPath Foundation 签名），随安装包一起提供：装系统服务时一起装上，平时是关着的。第一次装时 Windows
 可能会问要不要安装「SignPath Foundation」发布的设备软件，选「安装」；不装的话服务照常，只是没有这个功能，
 熄屏和超级屏也用不了（改用隐私屏，控制端会说明原因）。「本机」页的「熄屏、超级屏和没接显示器时（虚拟显示器）」
 一行显示驱动有没有装好、没装好是为什么，点「重新安装」再装一次。
-电脑上已经有别的程序装的 Virtual Display Driver 时，uulan 不再装一份（这个驱动的设置是全局的，两份会互相影响），
+电脑上已经有别的程序装的 Virtual Display Driver 时，FastRemote 不再装一份（这个驱动的设置是全局的，两份会互相影响），
 而是借用它：关着就临时打开，在它提供的分辨率里选最接近控制端屏幕的，用完恢复原来的分辨率和开关状态，它的设置和驱动
-都不改。想要和控制端屏幕完全一样的分辨率，就卸载那一份，再点「重新安装」换成 uulan 自己的。
+都不改。想要和控制端屏幕完全一样的分辨率，就卸载那一份，再点「重新安装」换成 FastRemote 自己的。
 
 #### Windows 系统服务
 
 普通进程碰不到安全桌面（锁屏、登录界面、UAC 确认框），也不能往管理员窗口里注入输入，所以被控端锁屏后对方
-只能看到黑屏。没装服务的被控端遇到这种情况会告诉控制端，控制端提示「要在对方电脑上安装 uulan 系统服务」（连接时
+只能看到黑屏。没装服务的被控端遇到这种情况会告诉控制端，控制端提示「要在对方电脑上安装 FastRemote 系统服务」（连接时
 对方已经锁屏的，连接失败的原因也会这样说）。装成系统服务就没有这些限制：
 
 - 安装：安装包里勾上「锁屏和 UAC 支持（系统服务）」（默认勾着），或在「本机」页点「安装服务」按钮。
-  安装后会注册开机自启的服务 `uulan`，加一条防火墙规则「uulan 被控服务」（专用和域网络），并装上虚拟显示器驱动。
+  安装后会注册开机自启的服务 `FastRemote`，加一条防火墙规则「FastRemote 被控服务」（专用和域网络），并装上虚拟显示器驱动。
 - 更新：直接运行新版安装包（或在应用内点「立即更新」），程序、服务和驱动会跟着一起更新。
-- 卸载：重新运行安装包去掉这一项，或者在「设置 → 应用」里整个卸载 uulan（也可以管理员运行 `uulan.exe --uninstall-service`）。
+- 卸载：重新运行安装包去掉这一项，或者在「设置 → 应用」里整个卸载 FastRemote（也可以管理员运行 `FastRemote.exe --uninstall-service`）。
 - 服务以 SYSTEM 身份在当前控制台会话里启动被控进程，跟着输入桌面在普通桌面和安全桌面之间切换。端口、密码、
-  开关仍然在「本机」页设置，服务读取当前登录用户的 `config.json`，复制一份到 `%ProgramData%\uulan\host.json`
+  开关仍然在「本机」页设置，服务读取当前登录用户的 `config.json`，复制一份到 `%ProgramData%\FastRemote\host.json`
   （只有 SYSTEM 和管理员能读），没人登录时用这份。
-- 服务运行时 uulan 自己不再监听端口，「本机」页显示的连接状态来自服务。
-- 和 Mac 一样，uulan 开着才能被控：退出 uulan（或者在任务管理器里结束它），服务马上断开当前的连接，
-  之后的连接都会被拒绝（对方看到「uulan 没有在运行」），再打开 uulan 就恢复。还没人登录时（开机后的登录界面）
-  服务自己就能被连；登录后 2 分钟内也能连，等 uulan 随 Windows 启动。
+- 服务运行时 FastRemote 自己不再监听端口，「本机」页显示的连接状态来自服务。
+- 和 Mac 一样，FastRemote 开着才能被控：退出 FastRemote（或者在任务管理器里结束它），服务马上断开当前的连接，
+  之后的连接都会被拒绝（对方看到「FastRemote 没有在运行」），再打开 FastRemote 就恢复。还没人登录时（开机后的登录界面）
+  服务自己就能被连；登录后 2 分钟内也能连，等 FastRemote 随 Windows 启动。
 - 安装包装服务时还会装上没有显示器时用的虚拟显示器驱动（见[被控端](#被控端)），卸载服务时一起卸载。
-- 日志在 `%ProgramData%\uulan\service.log` 和 `system-host.log`。
+- 日志在 `%ProgramData%\FastRemote\service.log` 和 `system-host.log`。
 
 ### 控制端
 
-1. 「设备」页会列出局域网里开着 uulan 的电脑，也可以直接输入 IP（非默认端口写成 `IP:端口`）。
+1. 「设备」页会列出局域网里开着 FastRemote 的电脑，也可以直接输入 IP（非默认端口写成 `IP:端口`）。
 2. 输入对方「本机」页上的密码，选帧率、画质、编码，点连接。
 3. 会话窗口的标题栏上有对方的名字、切屏标签和统计；全屏时屏幕顶部有一个小悬浮按钮，点开是菜单，
    最后几项是「退出全屏」「最小化」「断开连接」。
@@ -406,32 +410,32 @@ Windows 控制 Mac 时默认 Ctrl 和 Win 互换，按 Windows 的习惯直接�
 带参数运行就不开主窗口，直接连接：
 
 ```bash
-uulan 192.168.1.20 --password 123456 --res 4k --fps 120 --codec auto
+FastRemote 192.168.1.20 --password 123456 --res 4k --fps 120 --codec auto
 ```
 
 常用参数：`--res native|4k|1944p|1800p|2k|1080p|720p`、`--width W --height H`、`--fps N`、`--bitrate KBPS`、
 `--codec auto|h264|hevc`、`--display ID`、`--no-audio`、`--no-clipboard`、`--cursor-in-video`、`--fullscreen`、`--vsync`、
 `--discover`（列出局域网里的被控端）、`--headless --seconds N --dump FILE`。没给 `--password` 时用主窗口里记住的密码。
 `--res` 是传输分辨率的上限，`native` 是不限制。
-完整说明见 `uulan --help`。
+完整说明见 `FastRemote --help`。
 
 其他用法：
 
-- `uulan --host --password PW [--port N]`：不开界面，只当被控端（Windows、Mac 都可以）。
-- `uulan --selftest [秒数]`：Mac，本机自测（见「测试和 CI」）。
-- `uulan --install-service`、`uulan --uninstall-service`：Windows，安装 / 卸载系统服务，要管理员权限。
-- `uulan-windows-x64-setup.exe /S`：静默安装或更新（管理员），沿用上次的选择和位置（第一次装时全选）；
-  在最后加 `/D=D:\uulan` 可以指定（或更换）位置。静默卸载用 `"<安装位置>\uninstall.exe" /S`。
+- `FastRemote --host --password PW [--port N]`：不开界面，只当被控端（Windows、Mac 都可以）。
+- `FastRemote --selftest [秒数]`：Mac，本机自测（见「测试和 CI」）。
+- `FastRemote --install-service`、`FastRemote --uninstall-service`：Windows，安装 / 卸载系统服务，要管理员权限。
+- `FastRemote-windows-x64-setup.exe /S`：静默安装或更新（管理员），沿用上次的选择和位置（第一次装时全选）；
+  在最后加 `/D=D:\FastRemote` 可以指定（或更换）位置。静默卸载用 `"<安装位置>\uninstall.exe" /S`。
 
 ### 文件位置
 
 | | macOS | Windows |
 |---|---|---|
-| 程序 | `/Applications/uulan.app` | `C:\Program Files\uulan\`（或安装时选的位置） |
-| 设置 | `~/Library/Application Support/uulan/config.json` | `%APPDATA%\uulan\config.json` |
-| 日志 | `~/Library/Logs/uulan/host.log` | `%APPDATA%\uulan\host.log`、`client.log`；服务在 `%ProgramData%\uulan\` |
+| 程序 | `/Applications/FastRemote.app` | `C:\Program Files\FastRemote\`（或安装时选的位置） |
+| 设置 | `~/Library/Application Support/FastRemote/config.json` | `%APPDATA%\FastRemote\config.json` |
+| 日志 | `~/Library/Logs/FastRemote/host.log` | `%APPDATA%\FastRemote\host.log`、`client.log`；服务在 `%ProgramData%\FastRemote\` |
 | 收到的文件 | `~/Downloads`，或设置里选的文件夹 | 「下载」文件夹，或设置里选的文件夹；服务模式下没人登录时是 `C:\Users\Public\Downloads` |
-| 遥测 | `~/Library/Logs/uulan/telemetry.jsonl` | 无 |
+| 遥测 | `~/Library/Logs/FastRemote/telemetry.jsonl` | 无 |
 
 ## 编译
 
@@ -446,10 +450,10 @@ uulan 192.168.1.20 --password 123456 --res 4k --fps 120 --codec auto
 tools/package-mac.sh
 ```
 
-产出 `dist/uulan.app` 和裸二进制 `dist/uulan`。加 `--intel` 编 Intel Mac 用的，放在 `dist/intel`（在 Apple 芯片上要先
+产出 `dist/FastRemote.app` 和裸二进制 `dist/FastRemote`。加 `--intel` 编 Intel Mac 用的，放在 `dist/intel`（在 Apple 芯片上要先
 `rustup target add x86_64-apple-darwin`；打安装包的脚本也要加 `--intel`）。macOS 的屏幕录制、辅助功能权限认的是 bundle id 加签名证书，
-所以发布版和本机编译的开发版用同一张证书：uulan 自己的自签名证书「uulan Release Signing」。CI 从仓库的 Secrets
-`MACOS_SIGN_P12`（p12 的 base64）和 `MACOS_SIGN_P12_PASSWORD` 取它；本机有 `local/signing/uulan-signing.p12`
+所以发布版和本机编译的开发版用同一张证书：FastRemote 自己的自签名证书「FastRemote Release Signing」。CI 从仓库的 Secrets
+`MACOS_SIGN_P12`（p12 的 base64）和 `MACOS_SIGN_P12_PASSWORD` 取它；本机有 `local/signing/FastRemote-signing.p12`
 （同一张证书，不进 git，密码在旁边的 `p12-password`）时脚本自动用它，导入 `target/` 下单独的钥匙串（不碰登录钥匙串）。
 这样发布版和开发版共用一份授权，互相替换不用重新允许。都没有时依次退回 `UULAN_SIGN_ID` 指定的、钥匙串里第一个
 Apple Development / Developer ID 证书、ad-hoc 签名（每次更新都要重新授权）。打 tag 发布时没有这张证书会直接失败，
@@ -459,8 +463,8 @@ Apple Development / Developer ID 证书、ad-hoc 签名（每次更新都要重�
 tools/package-mac-pkg.sh
 ```
 
-把 `dist/uulan.app` 包成安装包 `dist/uulan.pkg`（[installer/macos](installer/macos)：安装前退出正在运行的 uulan，
-安装后签名变了就清掉失效的屏幕录制 / 辅助功能授权，再把 uulan 打开）。有「Developer ID Installer」证书时用
+把 `dist/FastRemote.app` 包成安装包 `dist/FastRemote.pkg`（[installer/macos](installer/macos)：安装前退出正在运行的 FastRemote，
+安装后签名变了就清掉失效的屏幕录制 / 辅助功能授权，再把 FastRemote 打开）。有「Developer ID Installer」证书时用
 `UULAN_PKG_SIGN_ID` 给安装包签名。
 
 ### Windows
@@ -472,7 +476,7 @@ GPUI 编译着色器要用其中的 fxc.exe）。打安装包还要 [NSIS 3](htt
 .\tools\package-windows.ps1
 ```
 
-产出 `dist\uulan.exe`（程序本体）和 `dist\uulan-setup.exe`（对外发布的安装包，[installer/uulan.nsi](installer/uulan.nsi)）。
+产出 `dist\FastRemote.exe`（程序本体）和 `dist\FastRemote-setup.exe`（对外发布的安装包，[installer/uulan.nsi](installer/uulan.nsi)）。
 只要程序本身的话 `cargo build --release -p uulan`，产出 `target\release\uulan.exe`。
 安装包的图标 `installer/uulan.ico` 由 `installer/make-ico.py` 从 Mac 版图标生成。
 
@@ -511,8 +515,8 @@ tools/selftest-mac.sh
 连接信息、第一帧是关键帧、解码尺寸、光标形状、请求关键帧、统计和 RTT、窗口变小后改尺寸、最小化再恢复、
 声音格式、被新连接顶替、被控端断开、控制端断开后被控端结束会话、会话对象释放，最后从被控端遥测算延迟中位数
 （采集→交给解码超过 50 ms 算失败）。退出码 0 是全部通过；可选参数是中间推流的秒数（默认 5）。
-报告打在终端，被控端日志在 `~/Library/Logs/uulan/selftest.log`，遥测在同目录的 `selftest-telemetry.jsonl`。
-它用 `dist/uulan.app` 自己的屏幕录制权限（从终端运行也一样），不影响正在运行的 uulan、它的 47800 端口和 host.log。
+报告打在终端，被控端日志在 `~/Library/Logs/FastRemote/selftest.log`，遥测在同目录的 `selftest-telemetry.jsonl`。
+它用 `dist/FastRemote.app` 自己的屏幕录制权限（从终端运行也一样），不影响正在运行的 FastRemote、它的 47800 端口和 host.log。
 显示器睡着时会被叫醒，录屏期间菜单栏会出现录屏图标。
 
 **虚拟显示器**：被控端设环境变量 `UULAN_VIRTUAL_DISPLAY=always` 时，有显示器也用虚拟的那块，用来在接着显示器的
@@ -522,9 +526,9 @@ tools/selftest-mac.sh
 自测不发键盘鼠标、不写入系统全局剪贴板、不开隐私屏（这些都会真的作用在这台 Mac 上），也不开会话窗口、不放声音；文件互传与双向文件剪贴板会使用临时目录与隔离剪贴板，验证 C→H / H→C 双向通告、清单、拉取内容一致、二次粘贴缓存与撤回防回环。
 这些和跨机器的网络（有线 / Wi-Fi、丢包重传）要两台电脑实测：连上后试键盘（含组合键、输入法）、鼠标和滚轮、
 游戏模式、剪贴板双向（含复制粘贴文件）、文件互传（含从对方下载）、声音、全屏和悬浮按钮、改帧率 / 画质、切显示器、断开后重连；
-Mac 控制端每 10 秒在 `~/Library/Logs/uulan/host.log` 写一行 `viewer:`（帧率、码率、延迟、RTT、NACK、丢帧），用来和以前比。
+Mac 控制端每 10 秒在 `~/Library/Logs/FastRemote/host.log` 写一行 `viewer:`（帧率、码率、延迟、RTT、NACK、丢帧），用来和以前比。
 文件传输（包括复制粘贴）开始、完成（用时、平均速度）、取消、失败各写一行 `files:`：Mac 在 `host.log`，
-Windows 控制端在 `%APPDATA%\uulan\client.log`，被控端在 `host.log`（系统服务在 `system-host.log`）。
+Windows 控制端在 `%APPDATA%\FastRemote\client.log`，被控端在 `host.log`（系统服务在 `system-host.log`）。
 
 桌面端、Android、iOS 在同一个仓库里，但各自发版，版本号和节奏互不牵连：
 
@@ -560,20 +564,20 @@ APK 或未签名 IPA，不标 Latest。改了共用协议的话，手机端新�
    没装服务时输入法候选框和触摸键盘会浮在隐私屏上面（它们在系统给辅助工具留的最上层，只有服务里的被控端能把隐私屏
    放进这一层）。Windows 10 2004 以前没有隐私屏。熄屏期间对方桌面只剩一块虚拟显示器，窗口会被 Windows 挪到它上面，
    结束后按原来的布局恢复；被控端程序意外退出时，下次启动会把显示器恢复过来。
-5. **自带的 HEVC 解码器** 覆盖 uulan 被控端发出的 HEVC Main 8-bit 4:2:0 及 Range Extensions 8-bit 4:4:4（显卡支持时）码流（Annex B、无 B 帧）。
+5. **自带的 HEVC 解码器** 覆盖 FastRemote 被控端发出的 HEVC Main 8-bit 4:2:0 及 Range Extensions 8-bit 4:4:4（显卡支持时）码流（Annex B、无 B 帧）。
    装了「HEVC 视频扩展」时仍然优先用 Media Foundation；设 `UULAN_FORCE_D3D11VA=1` 可以强制用自带的。
 6. **Mac 走 Wi-Fi 时的周期性卡顿。** AWDL（隔空投送、AirPlay、接力用的点对点 Wi-Fi）在 5 GHz 固定用 149 信道
    （中国、美国；其他地区 44）。路由器在别的信道上时，Mac 的网卡每 524 ms 离开约 90 ms，画面成串丢包
    （100 Mbit/s 时 13%）。最好的办法是把路由器 5 GHz 设成 149 信道、80 MHz。改不了路由器时，运行一次
    `tools/awdl-permission.sh`（要输管理员密码，只放行 `ifconfig awdl0 down/up` 两条命令，`--remove` 撤销），
-   之后会话走 Wi-Fi 时 uulan 会自动关掉 AWDL，结束后再打开。
+   之后会话走 Wi-Fi 时 FastRemote 会自动关掉 AWDL，结束后再打开。
 7. Mac 版只在 Apple 芯片上完整测过。Intel Mac 各机型的硬件编码器不一样，被控端每次启动时自己试一遍再决定怎么编：
    局部更新要编码器能逐帧指定 QP，Chromium 的测试里 Intel Mac 的 HEVC 都不能、H.264 可以，这时「自动」用 H.264 发局部更新
    （4:4:4 也靠它）；两种都不能的只发整幅画面。关掉局部更新时「自动」优先 HEVC，比 H.264 慢很多才用 H.264。手动选了 HEVC 就
-   按 HEVC 编，没有局部更新；编不了 HEVC 的一律用 H.264。画面最大 4096×2304（5K iMac 会缩小到这个尺寸）。`uulan --host-probe` 列出这台 Mac 的
+   按 HEVC 编，没有局部更新；编不了 HEVC 的一律用 H.264。画面最大 4096×2304（5K iMac 会缩小到这个尺寸）。`FastRemote --host-probe` 列出这台 Mac 的
    编码器和试出来的结果，反馈问题时请附上。
    Windows ↔ Mac 两个方向都在用；Windows ↔ Windows、Mac ↔ Mac 协议上支持，测得少。
-8. Releases 里的 Mac 包没有 Apple 开发者签名和公证，第一次打开要到「隐私与安全性」点「仍要打开」。它用 uulan
+8. Releases 里的 Mac 包没有 Apple 开发者签名和公证，第一次打开要到「隐私与安全性」点「仍要打开」。它用 FastRemote
    自己的证书签名，更新后屏幕录制和辅助功能的授权照样有效。
 
 ## 许可

@@ -61,7 +61,7 @@ pub fn duplication(e: windows::core::Error) -> anyhow::Error {
 /// CPU converts, so this is only when Direct3D 11 itself is unavailable).
 pub fn no_gpu(adapter: &str, e: &anyhow::Error) -> anyhow::Error {
     err(format!(
-        "对方电脑的显示适配器（{adapter}）连 Direct3D 11 都打不开（{e:#}），uulan 抓不了屏：\
+        "对方电脑的显示适配器（{adapter}）连 Direct3D 11 都打不开（{e:#}），FastRemote 抓不了屏：\
          装好或更新显卡驱动再试"
     ))
 }
@@ -84,10 +84,10 @@ pub const NO_MEDIA_FEATURES: &str =
 pub const REPLACED_WHILE_STARTING: &str = "另一台设备同时连接了对方电脑，这次连接被顶替了";
 
 pub const VIDEO_THREAD_DIED: &str =
-    "对方电脑的 uulan 视频线程意外退出了：再连一次试试；一直这样的话，在对方电脑上「关于 › 导出日志」，把日志发给开发者";
+    "对方电脑的 FastRemote 视频线程意外退出了：再连一次试试；一直这样的话，在对方电脑上「关于 › 导出日志」，把日志发给开发者";
 
 /// The system service takes connections only while the app runs (service.rs).
-pub const APP_NOT_RUNNING: &str = "对方电脑上的 uulan 没有在运行（退出了或被结束了）：在那台电脑上打开 uulan 后再连";
+pub const APP_NOT_RUNNING: &str = "对方电脑上的 FastRemote 没有在运行（退出了或被结束了）：在那台电脑上打开 FastRemote 后再连";
 
 fn hex(code: HRESULT) -> String {
     format!("0x{:08X}", code.0 as u32)

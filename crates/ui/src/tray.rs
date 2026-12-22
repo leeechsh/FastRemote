@@ -20,11 +20,11 @@ pub fn install(state: &Entity<AppState>, cx: &mut App) {
     let host_supported = s.host_supported();
     let tx = s.sender();
 
-    let show = MenuItem::new("打开 uulan", true, None);
+    let show = MenuItem::new("打开 FastRemote", true, None);
     let host = CheckMenuItem::new("允许被控", host_supported, s.host_on, None);
     let copy = MenuItem::new("复制本机地址和密码", host_supported, None);
     let disconnect = MenuItem::new("断开当前会话", false, None);
-    let quit = MenuItem::new("退出 uulan", true, None);
+    let quit = MenuItem::new("退出 FastRemote", true, None);
     // On top of the menu while the host lacks something that breaks everyday use (Windows: no
     // system service, not run as administrator); opens 本机, which says what to do.
     let warning = MenuItem::new("", true, None);
@@ -40,7 +40,7 @@ pub fn install(state: &Entity<AppState>, cx: &mut App) {
         .with_menu(Box::new(menu.clone()))
         // macOS: a menu bar item opens its menu on click; Windows: left click opens the window.
         .with_menu_on_left_click(cfg!(target_os = "macos"))
-        .with_tooltip("uulan");
+        .with_tooltip("FastRemote");
     #[cfg(target_os = "macos")]
     let builder = builder.with_icon_templated(icon(false).expect("tray icon"));
     #[cfg(not(target_os = "macos"))]
@@ -109,10 +109,10 @@ pub fn install(state: &Entity<AppState>, cx: &mut App) {
         disconnect.set_enabled(s.running.is_some() || s.host_peer.is_some());
         let controlled = s.host_peer.is_some();
         let tip = match (&s.running, &s.host_peer) {
-            (Some(r), _) => format!("uulan · 正在控制 {}", r.addr),
-            (None, Some(p)) => format!("uulan · 被控中 {p}"),
-            (None, None) if s.host_on => "uulan · 允许被控".to_string(),
-            _ => "uulan".to_string(),
+            (Some(r), _) => format!("FastRemote · 正在控制 {}", r.addr),
+            (None, Some(p)) => format!("FastRemote · 被控中 {p}"),
+            (None, None) if s.host_on => "FastRemote · 允许被控".to_string(),
+            _ => "FastRemote".to_string(),
         };
         let tip = match warn {
             Some(w) => format!("{tip}\n⚠ {w}"),

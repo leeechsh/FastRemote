@@ -75,7 +75,7 @@ impl Server {
     /// then answers discovery and accepts viewers. Returns once listening.
     pub fn start(host: Arc<dyn Host>, opts: Options) -> Result<Arc<Server>> {
         let listener = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], opts.port))).with_context(|| {
-            format!("TCP 端口 {} 已被占用：另一个 uulan（或别的程序）正在用它，退出它后再打开「允许被控」", opts.port)
+            format!("TCP 端口 {} 已被占用：另一个 FastRemote（或别的程序）正在用它，退出它后再打开「允许被控」", opts.port)
         })?;
         let tcp_port = listener.local_addr()?.port();
         let udp = Udp::bind(if opts.port == 0 { 0 } else { opts.port + 1 })?;
@@ -119,7 +119,7 @@ impl Server {
         }
         let ds = server.host.displays();
         log(format!(
-            "uulan host \"{}\" listening on TCP {tcp_port} / UDP {} (discovery {}), {} display(s): {}",
+            "FastRemote host \"{}\" listening on TCP {tcp_port} / UDP {} (discovery {}), {} display(s): {}",
             server.host.name(),
             server.udp.port,
             tcp_port + 2,

@@ -825,7 +825,7 @@ impl AppState {
     pub fn relaunch(&mut self, cx: &mut Context<Self>) {
         match crate::mac::spawn_relaunch() {
             Ok(()) => self.quit(cx),
-            Err(e) => self.set_message(true, format!("无法重新打开 uulan：{e}")),
+            Err(e) => self.set_message(true, format!("无法重新打开 FastRemote：{e}")),
         }
     }
 
@@ -917,7 +917,7 @@ impl AppState {
             Some(a) => format!("{a}:{port}"),
             None => "（无网络）".into(),
         };
-        format!("uulan {}  地址 {}  密码 {}", self.platform.device_name, addr, self.cfg.host.password)
+        format!("FastRemote {}  地址 {}  密码 {}", self.platform.device_name, addr, self.cfg.host.password)
     }
 }
 

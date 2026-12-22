@@ -85,7 +85,7 @@ private final class SelfTest {
     // MARK: report
 
     private func openLog() {
-        logDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/uulan").path
+        logDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/FastRemote").path
         try? FileManager.default.createDirectory(atPath: logDir, withIntermediateDirectories: true)
         logPath = logDir + "/selftest.log"
         let fd = open(logPath, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
@@ -199,9 +199,9 @@ private final class SelfTest {
 
     private func run() -> Int32 {
         let hevc = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
-        say("uulan 本机自测：被控端和控制端都在这台 Mac 上，经 127.0.0.1:\(port) 连接（\(hevc ? "HEVC" : "H.264")）")
+        say("FastRemote 本机自测：被控端和控制端都在这台 Mac 上，经 127.0.0.1:\(port) 连接（\(hevc ? "HEVC" : "H.264")）")
         guard CGPreflightScreenCaptureAccess() else {
-            check(false, "屏幕录制权限", "uulan.app 没有（系统设置 › 隐私与安全性 › 屏幕录制）")
+            check(false, "屏幕录制权限", "FastRemote.app 没有（系统设置 › 隐私与安全性 › 屏幕录制）")
             return finish()
         }
         checkDisplayConversion()
@@ -531,7 +531,7 @@ private final class SelfTest {
         let fileA = srcDir.appendingPathComponent("中文文件.txt")
         let fileB = srcDir.appendingPathComponent("测试目录/nested.bin")
         let fileEmpty = srcDir.appendingPathComponent("empty.bin")
-        let dataA = Data("你好 uulan 双向文件剪贴板！".utf8)
+        let dataA = Data("你好 FastRemote 双向文件剪贴板！".utf8)
         let dataB = Data((0..<(64 * 1024)).map { UInt8($0 & 0xFF) })
         let dataEmpty = Data()
         try? dataA.write(to: fileA)

@@ -135,7 +135,7 @@ fn diagnostics() -> uulan_ui::Diagnostics {
         mem >> 30,
     );
     uulan_ui::Diagnostics {
-        log_dirs: vec![("", home.join("Library/Logs/uulan"))],
+        log_dirs: vec![("", home.join("Library/Logs/FastRemote"))],
         system,
         save_dir: Some(home.join("Downloads")),
     }
@@ -157,7 +157,7 @@ extern "C" {
 /// `uulan --host`: the host without the main window, until the process is killed.
 pub fn run_host_cli(port: u16, password: &str) -> anyhow::Result<()> {
     MacHost.start(port, password, Box::new(|peer| eprintln!("host: {}", peer.as_deref().unwrap_or("no session"))))?;
-    eprintln!("uulan host listening on TCP {port}");
+    eprintln!("FastRemote host listening on TCP {port}");
     unsafe { CFRunLoopRun() };
     Ok(())
 }
@@ -888,7 +888,7 @@ impl MacSession {
         if self.file_browse {
             self.file_job(FileJob::Browse);
         } else {
-            self.toast("对方的 uulan 版本较旧，不能浏览它的文件；请先更新对方，或在对方电脑上复制文件后用「接收对方复制的文件」");
+            self.toast("对方的 FastRemote 版本较旧，不能浏览它的文件；请先更新对方，或在对方电脑上复制文件后用「接收对方复制的文件」");
         }
     }
 

@@ -149,10 +149,10 @@ fn main() {
     // 关于 after 导出日志: where the zip went, and a failure.
     for (export, name) in [
         (
-            uulan_ui::LogExport::Done(r"C:\Users\me\Desktop\uulan-日志-DESKTOP-PC-20261208-142530.zip".into()),
+            uulan_ui::LogExport::Done(r"C:\Users\me\Desktop\FastRemote-日志-DESKTOP-PC-20261208-142530.zip".into()),
             "exported",
         ),
-        (uulan_ui::LogExport::Failed("写入 C:\\Users\\me\\Desktop\\uulan-日志.zip.part: 拒绝访问。 (os error 5)".into()), "export-failed"),
+        (uulan_ui::LogExport::Failed("写入 C:\\Users\\me\\Desktop\\FastRemote-日志.zip.part: 拒绝访问。 (os error 5)".into()), "export-failed"),
     ] {
         cx.update(|cx| uulan_ui::theme_apply(Appearance::Dark, cx));
         cx.update(|cx| {
@@ -176,7 +176,7 @@ fn main() {
     let found = uulan_core::update::Update {
         version: "0.5.0".into(),
         nightly: false,
-        url: "https://github.com/jizizr/uulan/releases/tag/v0.5.0".into(),
+        url: "https://github.com/leeechsh/FastRemote/releases/tag/v0.5.0".into(),
         date: "2026-12-20".into(),
         notes: vec!["光标画进视频：Windows 被控端也能把鼠标指针画进画面".into(), "没有显卡的电脑也能被控（软件编码）".into()],
         assets: Vec::new(),
@@ -311,10 +311,10 @@ impl uulan_ui::HostBackend for FakeHost {
                 done: "已安装",
                 warning: Some(uulan_ui::PermissionWarning {
                     short: "没装系统服务：管理员窗口会挡住远程操作",
-                    detail: "uulan 现在以普通权限运行。这台电脑上以管理员身份运行的窗口（任务管理器、安装程序、\
+                    detail: "FastRemote 现在以普通权限运行。这台电脑上以管理员身份运行的窗口（任务管理器、安装程序、\
                              UU 远程等远程软件的窗口）在前台时，Windows 会挡住对方的鼠标和键盘，看起来就像鼠标失灵了；\
                              锁屏、登录界面和 UAC 授权弹窗出现时，对方也看不到。点下面的按钮装上系统服务就好，\
-                             或者退出 uulan 后右键它选「以管理员身份运行」。",
+                             或者退出 FastRemote 后右键它选「以管理员身份运行」。",
                 }),
             }];
         }

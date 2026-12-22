@@ -17,7 +17,7 @@ final class DisplayAwake {
         let r = IOPMAssertionCreateWithName(
             kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
             IOPMAssertionLevel(kIOPMAssertionLevelOn),
-            "uulan: \(label)" as CFString, &aid)
+            "FastRemote: \(label)" as CFString, &aid)
         if r == kIOReturnSuccess {
             id = aid
             held = true
@@ -57,7 +57,7 @@ enum RemoteActivity {
         lock.unlock()
         queue.async {
             var aid = id   // reusing the id updates the same assertion instead of piling up new ones
-            IOPMAssertionDeclareUserActivity("uulan: remote input" as CFString, kIOPMUserActiveLocal, &aid)
+            IOPMAssertionDeclareUserActivity("FastRemote: remote input" as CFString, kIOPMUserActiveLocal, &aid)
             id = aid
         }
     }
@@ -77,7 +77,7 @@ enum DisplayWake {
     static func wake(_ display: CGDirectDisplayID, timeout: TimeInterval = 5) -> TimeInterval? {
         lock.lock()
         var aid = id
-        IOPMAssertionDeclareUserActivity("uulan: viewer connected" as CFString, kIOPMUserActiveLocal, &aid)
+        IOPMAssertionDeclareUserActivity("FastRemote: viewer connected" as CFString, kIOPMUserActiveLocal, &aid)
         id = aid
         lock.unlock()
         let start = Date()

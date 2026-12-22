@@ -173,9 +173,9 @@ extension VTSession {
 @_cdecl("ls_host_probe")
 public func ls_host_probe() {
     #if arch(x86_64)
-    log("uulan for Intel Macs")
+    log("FastRemote for Intel Macs")
     #else
-    log("uulan for Apple silicon")
+    log("FastRemote for Apple silicon")
     #endif
     for d in DisplayInfo.all() { log("display \(d.id): \(d.name) \(d.pixelWidth)x\(d.pixelHeight)\(d.isMain ? " (main)" : "")") }
     var list: CFArray?

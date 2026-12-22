@@ -3,7 +3,7 @@ name = "uulan-core"
 version = "1.0.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/jizizr/uulan"
+repository = "https://github.com/leeechsh/FastRemote"
 publish = false
 description = "uulan protocol, settings, discovery and viewer network session"
 

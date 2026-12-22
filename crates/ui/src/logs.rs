@@ -17,7 +17,7 @@ pub fn export(platform: &Platform, app: &str) -> Result<PathBuf> {
     let now = chrono::Local::now();
     let mut zip = Zip::new(dos_time(&now));
     let mut info = format!(
-        "uulan {}\n系统 {}\n设备名 {}\n导出时间 {}\n",
+        "FastRemote {}\n系统 {}\n设备名 {}\n导出时间 {}\n",
         crate::view::app_version(),
         if cfg!(target_os = "macos") { "macOS" } else { "Windows" },
         platform.device_name,
@@ -54,7 +54,7 @@ pub fn export(platform: &Platform, app: &str) -> Result<PathBuf> {
 
     let dir = diag.save_dir.unwrap_or_else(std::env::temp_dir);
     std::fs::create_dir_all(&dir).with_context(|| format!("创建 {}", dir.display()))?;
-    let name = format!("uulan-日志-{}-{}.zip", file_safe(&platform.device_name), now.format("%Y%m%d-%H%M%S"));
+    let name = format!("FastRemote-日志-{}-{}.zip", file_safe(&platform.device_name), now.format("%Y%m%d-%H%M%S"));
     let path = dir.join(name);
     let part = path.with_extension("zip.part");
     std::fs::write(&part, zip.finish()).with_context(|| format!("写入 {}", part.display()))?;
@@ -98,7 +98,7 @@ fn file_safe(s: &str) -> String {
     let s: String = s.chars().map(|c| if c.is_control() || r#"\/:*?"<>|"#.contains(c) { '-' } else { c }).collect();
     let s = s.trim().trim_matches('.').to_string();
     if s.is_empty() {
-        "uulan".into()
+        "FastRemote".into()
     } else {
         s
     }
@@ -192,7 +192,7 @@ mod tests {
             ("telemetry.jsonl.1", false),
             ("config.json", false),
             ("service-status.json", false),
-            ("uulan-日志.zip", false),
+            ("FastRemote-日志.zip", false),
         ] {
             assert_eq!(is_log(Path::new(name)), yes, "{name}");
         }
@@ -203,7 +203,7 @@ mod tests {
         assert_eq!(file_safe("DESKTOP-PC"), "DESKTOP-PC");
         assert_eq!(file_safe("Allen 的 MacBook Pro"), "Allen 的 MacBook Pro");
         assert_eq!(file_safe("a/b:c*"), "a-b-c-");
-        assert_eq!(file_safe("  .. "), "uulan");
+        assert_eq!(file_safe("  .. "), "FastRemote");
     }
 
     #[test]
@@ -255,7 +255,7 @@ mod tests {
         let zip = export(&platform, "允许被控：开").unwrap();
         assert_eq!(zip.parent(), Some(out.as_path()));
         let name = zip.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(name.starts_with("uulan-日志-PC-1-") && name.ends_with(".zip"), "{name}");
+        assert!(name.starts_with("FastRemote-日志-PC-1-") && name.ends_with(".zip"), "{name}");
         assert!(!out.join(format!("{name}.part")).exists());
         if let Ok(l) = std::process::Command::new("unzip").arg("-l").arg(&zip).output() {
             let l = String::from_utf8_lossy(&l.stdout);

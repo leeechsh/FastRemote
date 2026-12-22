@@ -157,7 +157,7 @@ final class VirtualScreen {
         var displayId: CGDirectDisplayID = 0
         var actualHz: UInt32 = 0
         guard let handle = uulan_vd_create(
-            "uulan 虚拟屏幕", UInt32(spec.pixelWidth), UInt32(spec.pixelHeight), spec.hiDPI, UInt32(spec.hz),
+            "FastRemote 虚拟屏幕", UInt32(spec.pixelWidth), UInt32(spec.pixelHeight), spec.hiDPI, UInt32(spec.hz),
             Self.vendor, spec.serial, &displayId, &actualHz
         ) else {
             log("virtual display: could not be made (\(spec))")

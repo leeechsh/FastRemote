@@ -49,8 +49,8 @@ use windows::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, EVENT_MODIFY_STATE, PROCESS_INFORMATION, STARTUPINFOW,
 };
 
-pub const NAME: PCWSTR = w!("uulan");
-const DISPLAY_NAME: PCWSTR = w!("uulan 被控服务");
+pub const NAME: PCWSTR = w!("FastRemote");
+const DISPLAY_NAME: PCWSTR = w!("FastRemote 被控服务");
 const NO_SESSION: u32 = 0xFFFF_FFFF;
 
 fn wide(s: &str) -> Vec<u16> {
@@ -60,7 +60,7 @@ fn wide(s: &str) -> Vec<u16> {
 /// %ProgramData%\uulan: the service's logs and the cached host settings.
 pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("ProgramData").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\ProgramData"));
-    base.join("uulan")
+    base.join("FastRemote")
 }
 
 /// Where --install-service puts the exe the service runs: the folder the setup program installed
@@ -70,9 +70,9 @@ pub fn installed_exe() -> PathBuf {
         .unwrap_or_else(|| {
             let base =
                 std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Program Files"));
-            base.join("uulan")
+            base.join("FastRemote")
         })
-        .join("uulan.exe")
+        .join("FastRemote.exe")
 }
 
 /// The setup program's folder (installer/uulan.nsi; the user may choose it): InstallLocation of
@@ -84,7 +84,7 @@ pub fn setup_dir() -> Option<PathBuf> {
     unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
-            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\uulan"),
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FastRemote"),
             w!("InstallLocation"),
             RRF_RT_REG_SZ,
             None,
@@ -128,8 +128,8 @@ fn service_exe(svc: &Sc) -> Option<PathBuf> {
 /// has uninstall.exe): the setup removes that itself when it moves uulan.
 fn remove_old_copy(old: &Path, current: &Path) {
     let (Some(dir), Some(cur)) = (old.parent(), current.parent()) else { return };
-    let ours = old.file_name().is_some_and(|n| n.eq_ignore_ascii_case("uulan.exe"))
-        && dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("uulan"));
+    let ours = old.file_name().is_some_and(|n| n.eq_ignore_ascii_case("FastRemote.exe"))
+        && dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("FastRemote"));
     if !ours || same_dir(dir, cur) || dir.join("uninstall.exe").exists() {
         return;
     }
@@ -235,7 +235,7 @@ fn protect(dir: &Path) {
         .status();
 }
 
-const FIREWALL_RULE: &str = "uulan 被控服务";
+const FIREWALL_RULE: &str = "FastRemote 被控服务";
 
 /// A process in the background gets no firewall prompt: allow the installed exe in (private and
 /// domain networks, like the prompt's default; not public ones).
@@ -328,7 +328,7 @@ pub fn install() -> Result<()> {
                 PCWSTR::null(),
             )?),
         };
-        let mut desc = wide("让 uulan 的控制端也能看到并操作锁屏、登录界面和 UAC 管理员授权弹窗。");
+        let mut desc = wide("让 FastRemote 的控制端也能看到并操作锁屏、登录界面和 UAC 管理员授权弹窗。");
         let d = SERVICE_DESCRIPTIONW { lpDescription: PWSTR(desc.as_mut_ptr()) };
         let _ = ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_DESCRIPTION, Some(&d as *const _ as *const _));
         let mut actions = [SC_ACTION { Type: SC_ACTION_RESTART, Delay: 2000 }; 3];
@@ -425,7 +425,7 @@ static STOP: AtomicBool = AtomicBool::new(false);
 
 /// --service: run by the service control manager.
 pub fn run_service() -> Result<()> {
-    let mut name = wide("uulan");
+    let mut name = wide("FastRemote");
     let table = [
         SERVICE_TABLE_ENTRYW { lpServiceName: PWSTR(name.as_mut_ptr()), lpServiceProc: Some(service_main) },
         SERVICE_TABLE_ENTRYW::default(),
@@ -480,7 +480,7 @@ unsafe fn stop_child(p: HANDLE) {
     let pid = GetProcessId(p);
     let mut signaled = false;
     if pid != 0 {
-        let name = wide(&format!("Global\\uulan-system-host-stop-{pid}"));
+        let name = wide(&format!("Global\\FastRemote-system-host-stop-{pid}"));
         if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) {
             signaled = SetEvent(ev).is_ok();
             let _ = CloseHandle(ev);
@@ -648,7 +648,7 @@ pub fn user_data_dir() -> Option<PathBuf> {
         let p = SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, t.0).ok()?;
         let s = p.to_string().ok();
         CoTaskMemFree(Some(p.0 as *const _));
-        Some(PathBuf::from(s?).join("uulan"))
+        Some(PathBuf::from(s?).join("FastRemote"))
     }
 }
 
@@ -833,7 +833,7 @@ fn app_running() -> bool {
     use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
     use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
     unsafe {
-        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, w!("Local\\uulan-app")) {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, w!("Local\\FastRemote-app")) {
             Ok(h) => {
                 let _ = CloseHandle(h);
                 true
@@ -872,7 +872,7 @@ pub fn run_system_host() -> Result<()> {
             }
         }
     }
-    let stop_name = wide(&format!("Global\\uulan-system-host-stop-{}", std::process::id()));
+    let stop_name = wide(&format!("Global\\FastRemote-system-host-stop-{}", std::process::id()));
     let stop_ev = StopEvent(unsafe { CreateEventW(None, true, false, PCWSTR(stop_name.as_ptr())).ok() });
     let mut cached = None;
     let mut cfg = host_config(&mut cached);
@@ -937,11 +937,11 @@ pub fn run_system_host() -> Result<()> {
         }
         let app = signed_in && app_running();
         if app && !app_seen {
-            log("system host: the uulan app is running");
+            log("system host: the FastRemote app is running");
             app_seen = true;
             grace_until = None;
         } else if !app && app_seen {
-            log("system host: the uulan app quit or was ended: disconnecting, no connections until it runs again");
+            log("system host: the FastRemote app quit or was ended: disconnecting, no connections until it runs again");
             app_seen = false;
             server.disconnect();
         }

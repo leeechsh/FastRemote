@@ -53,7 +53,7 @@ final class AwdlGuard {
     private var exitHookInstalled = false
 
     private let marker: URL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/uulan/awdl-down")
+        .appendingPathComponent("Library/Application Support/FastRemote/awdl-down")
 
     private init() {}
 
@@ -142,7 +142,7 @@ final class AwdlGuard {
         } else {
             denied = true
             log("awdl: is on; unless the router's 5 GHz channel is AWDL's (149 in China), Wi-Fi stalls ~90 ms " +
-                "every half second. uulan may not turn it off (run tools/awdl-permission.sh once to allow it)")
+                "every half second. FastRemote may not turn it off (run tools/awdl-permission.sh once to allow it)")
         }
     }
 

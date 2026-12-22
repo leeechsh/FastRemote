@@ -1026,7 +1026,7 @@ final class ViewerController: NSObject, NSWindowDelegate, NSMenuDelegate {
             if !Self.keyTapWarned {
                 Self.keyTapWarned = true
                 log("viewer: no event tap (Accessibility permission?): ⌘Tab and Space shortcuts stay on this Mac")
-                showToast("⌘Tab、切换桌面等系统快捷键可能仍由这台 Mac 处理：请在「系统设置 › 隐私与安全性 › 辅助功能」里允许 uulan，再点回这个窗口")
+                showToast("⌘Tab、切换桌面等系统快捷键可能仍由这台 Mac 处理：请在「系统设置 › 隐私与安全性 › 辅助功能」里允许 FastRemote，再点回这个窗口")
             }
             return
         }

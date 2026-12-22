@@ -45,7 +45,7 @@ public func ls_init(_ selftest: Bool) {
 /// Started from a terminal they stay where they are.
 private func redirectOutputIfDetached() {
     guard isatty(STDERR_FILENO) == 0, Bundle.main.bundleURL.pathExtension == "app" else { return }
-    let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/uulan")
+    let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/FastRemote")
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let path = dir.appendingPathComponent("host.log").path
     _ = rename(path, dir.appendingPathComponent("host.old.log").path)
@@ -231,7 +231,7 @@ public func ls_set_autostart(_ on: Bool) -> UnsafeMutablePointer<CChar>? {
     }
     if on && item.status == .requiresApproval {
         SMAppService.openSystemSettingsLoginItems()
-        return cString("请在「系统设置 › 通用 › 登录项与扩展」里打开 uulan，开机启动才会生效")
+        return cString("请在「系统设置 › 通用 › 登录项与扩展」里打开 FastRemote，开机启动才会生效")
     }
     return nil
 }

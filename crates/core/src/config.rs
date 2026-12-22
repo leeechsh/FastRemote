@@ -2,7 +2,7 @@
 
 use crate::net::Params;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -478,7 +478,7 @@ fn write_atomic(dst: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Saves `bytes` as the viewer's privacy-screen picture (or removes it when None).
 pub fn set_privacy_image_bytes(bytes: Option<&[u8]>) -> Result<(), String> {
-    let dst = privacy_image_path().ok_or("找不到 uulan 的数据文件夹")?;
+    let dst = privacy_image_path().ok_or("找不到 FastRemote 的数据文件夹")?;
     let Some(bytes) = bytes else {
         return match std::fs::remove_file(&dst) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("删不掉 {}：{e}", dst.display())),
@@ -508,19 +508,50 @@ pub fn set_privacy_image(src: Option<&std::path::Path>) -> Result<(), String> {
     set_privacy_image_bytes(Some(&bytes))
 }
 
-/// Windows: %APPDATA%\uulan; macOS: ~/Library/Application Support/uulan; else ~/.config/uulan.
+/// Windows: %APPDATA%\FastRemote; macOS: ~/Library/Application Support/FastRemote; else ~/.config/FastRemote.
 pub fn data_dir() -> Option<PathBuf> {
     if let Some(dir) = CONFIG_DIR.get().and_then(|m| m.lock().unwrap().clone()) {
         return Some(dir);
     }
-    let base = if cfg!(windows) {
+    Some(app_data()?.join("FastRemote"))
+}
+
+/// The folder apps keep their data in.
+fn app_data() -> Option<PathBuf> {
+    if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
     } else if cfg!(target_os = "macos") {
         std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"))
     } else {
         std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"))
-    }?;
-    Some(base.join("uulan"))
+    }
+}
+
+/// FastRemote started as uulan: without settings of its own yet, it takes over uulan's (saved
+/// computers, passwords, the privacy picture). uulan's stay as they are.
+fn import_from_uulan() {
+    // A folder set by the phone apps: nothing to take over.
+    if CONFIG_DIR.get().is_some_and(|m| m.lock().unwrap().is_some()) {
+        return;
+    }
+    if let Some(base) = app_data() {
+        import_settings(&base.join("uulan"), &base.join("FastRemote"));
+    }
+}
+
+fn import_settings(from: &Path, to: &Path) {
+    let dst = to.join("config.json");
+    if dst.exists() {
+        return;
+    }
+    let Ok(config) = std::fs::read(from.join("config.json")) else { return };
+    if serde_json::from_slice::<Config>(&config).is_err() {
+        return;
+    }
+    if let Ok(image) = std::fs::read(from.join(PRIVACY_IMAGE)) {
+        let _ = write_atomic(&to.join(PRIVACY_IMAGE), &image);
+    }
+    let _ = write_atomic(&dst, &config);
 }
 
 fn path() -> Option<PathBuf> {
@@ -555,6 +586,7 @@ impl Config {
     }
 
     pub fn load() -> Config {
+        import_from_uulan();
         path()
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -588,6 +620,34 @@ pub fn unix_now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn takes_over_uulans_settings_once() {
+        let root = std::env::temp_dir().join(format!("fastremote-import-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (from, to) = (root.join("uulan"), root.join("FastRemote"));
+        // Nothing to take over.
+        import_settings(&from, &to);
+        assert!(!to.exists());
+        // Settings that can't be read are left alone.
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join("config.json"), b"{broken").unwrap();
+        import_settings(&from, &to);
+        assert!(!to.exists());
+
+        let old = serde_json::to_vec(&Config::default()).unwrap();
+        std::fs::write(from.join("config.json"), &old).unwrap();
+        std::fs::write(from.join(PRIVACY_IMAGE), b"picture").unwrap();
+        import_settings(&from, &to);
+        assert_eq!(std::fs::read(to.join("config.json")).unwrap(), old);
+        assert_eq!(std::fs::read(to.join(PRIVACY_IMAGE)).unwrap(), b"picture");
+        assert_eq!(std::fs::read(from.join("config.json")).unwrap(), old);
+        // Its own settings from then on.
+        std::fs::write(to.join("config.json"), b"mine").unwrap();
+        import_settings(&from, &to);
+        assert_eq!(std::fs::read(to.join("config.json")).unwrap(), b"mine");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn chosen_passwords() {

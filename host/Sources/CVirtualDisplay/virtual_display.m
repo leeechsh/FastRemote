@@ -49,7 +49,7 @@ void *uulan_vd_create(const char *name, uint32_t pixel_w, uint32_t pixel_h, bool
 
         CGVirtualDisplayDescriptor *d = [[descClass alloc] init];
         [d setDispatchQueue:queue];
-        d.name = [NSString stringWithUTF8String:name] ?: @"uulan";
+        d.name = [NSString stringWithUTF8String:name] ?: @"FastRemote";
         d.maxPixelsWide = pixel_w;
         d.maxPixelsHigh = pixel_h;
         // A plausible panel: ~110 ppi at 1x, ~220 ppi for HiDPI.

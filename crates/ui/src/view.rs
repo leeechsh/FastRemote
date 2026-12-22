@@ -48,7 +48,7 @@ pub fn open_main_window(state: &Entity<AppState>, cx: &mut App) {
     }
     let bounds = Bounds::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
     let mut titlebar = TitleBar::title_bar_options();
-    titlebar.title = Some("uulan 远程桌面".into());
+    titlebar.title = Some("FastRemote 远程桌面".into());
     let base = TitleBar::window_options();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -433,7 +433,7 @@ impl MainView {
                     h_flex()
                         .gap_1p5()
                         .text_sm()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("uulan"))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("FastRemote"))
                         .child(div().text_color(theme.muted_foreground).child("/"))
                         .child(div().text_color(theme.muted_foreground).child(page_name(s.page))),
                 )
@@ -577,7 +577,7 @@ impl MainView {
                     .py_2()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("正在搜索局域网里的设备…  请确认对方已打开 uulan 并允许被控，两台电脑在同一局域网。也可以在下面直接输入 IP。"),
+                    .child("正在搜索局域网里的设备…  请确认对方已打开 FastRemote 并允许被控，两台电脑在同一局域网。也可以在下面直接输入 IP。"),
             );
         }
         for (i, f) in found.iter().enumerate() {
@@ -622,7 +622,7 @@ impl MainView {
         });
         let header = page_header(
             "局域网设备",
-            "同一局域网里打开了 uulan、允许被控的电脑会出现在这里",
+            "同一局域网里打开了 FastRemote、允许被控的电脑会出现在这里",
             Some(
                 Button::new("refresh")
                     .icon(IconName::RefreshCw)
@@ -1078,7 +1078,7 @@ impl MainView {
                 .child(
                     div()
                         .text_color(theme.muted_foreground)
-                        .child("这个系统上的 uulan 还不能被控。"),
+                        .child("这个系统上的 FastRemote 还不能被控。"),
                 )
                 .into_any_element();
         }
@@ -1213,7 +1213,7 @@ impl MainView {
                         .gap_1()
                         .child(status_item(theme.warning, "还差系统权限：其他设备现在还控制不了这台电脑".into()))
                         .child(div().text_sm().text_color(theme.muted_foreground).child(if cfg!(target_os = "macos") {
-                            "点「打开系统设置」，在列表里找到 uulan，把开关打开。打开「屏幕录制」后，要重新打开 uulan 才生效。"
+                            "点「打开系统设置」，在列表里找到 FastRemote，把开关打开。打开「屏幕录制」后，要重新打开 FastRemote 才生效。"
                         } else {
                             "点下面的按钮允许。"
                         })),
@@ -1253,7 +1253,7 @@ impl MainView {
                             Button::new("perm-relaunch")
                                 .primary()
                                 .small()
-                                .label("重新打开 uulan")
+                                .label("重新打开 FastRemote")
                                 .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.relaunch(cx)))),
                         ),
                 );
@@ -1264,12 +1264,12 @@ impl MainView {
                 .child(g)
                 .when(cfg!(target_os = "macos"), |c| {
                     c.child(div().text_sm().text_color(theme.muted_foreground).child(
-                        "权限给的是启动 uulan 的程序：从终端启动时是「终端」。改了屏幕录制权限要重新打开 uulan 才生效。",
+                        "权限给的是启动 FastRemote 的程序：从终端启动时是「终端」。改了屏幕录制权限要重新打开 FastRemote 才生效。",
                     ))
                 })
                 .when(cfg!(windows), |c| {
                     c.child(div().text_sm().text_color(theme.muted_foreground).child(
-                        "系统服务以 SYSTEM 身份在这台电脑上运行被控端，安装时 Windows 会请求管理员授权；装好后 uulan 会自动重启一次。",
+                        "系统服务以 SYSTEM 身份在这台电脑上运行被控端，安装时 Windows 会请求管理员授权；装好后 FastRemote 会自动重启一次。",
                     ))
                 })
                 .into_any_element()
@@ -1285,7 +1285,7 @@ impl MainView {
                 group(&theme)
                     .child(setting_row(
                         "允许其他设备控制这台电脑",
-                        Some("对方在 uulan 的设备列表里会看到这台电脑，输入下面的密码即可连接。".into()),
+                        Some("对方在 FastRemote 的设备列表里会看到这台电脑，输入下面的密码即可连接。".into()),
                         Switch::new("host-enabled").checked(on).on_click(cx.listener(|this, c: &bool, _, cx| {
                             let c = *c;
                             this.state.update(cx, |s, cx| s.set_host_enabled(c, cx));
@@ -1322,7 +1322,7 @@ impl MainView {
             .child(privacy)
             .children(perm_bottom)
             .child(div().text_sm().text_color(theme.muted_foreground).child(if cfg!(windows) {
-                "第一次开启时 Windows 防火墙可能会询问是否允许 uulan 访问网络，请勾选「专用网络」并允许。"
+                "第一次开启时 Windows 防火墙可能会询问是否允许 FastRemote 访问网络，请勾选「专用网络」并允许。"
             } else {
                 "对方连不上时，检查 系统设置 › 网络 › 防火墙 是否阻止了传入连接。"
             }))
@@ -1399,8 +1399,8 @@ impl MainView {
         let autostart = autostart_on.map(|on| {
             let tip = match &autostart_error {
                 Some(e) => e.clone(),
-                None if cfg!(target_os = "macos") => "登录 Mac 后在菜单栏里启动 uulan，不打开主窗口".to_string(),
-                None => "登录 Windows 后在托盘里启动 uulan，不打开主窗口；改动时 Windows 可能请求管理员授权".to_string(),
+                None if cfg!(target_os = "macos") => "登录 Mac 后在菜单栏里启动 FastRemote，不打开主窗口".to_string(),
+                None => "登录 Windows 后在托盘里启动 FastRemote，不打开主窗口；改动时 Windows 可能请求管理员授权".to_string(),
             };
             setting_row(
                 "开机启动",
@@ -1567,7 +1567,7 @@ impl MainView {
                         .px_4()
                         .py_3()
                         .gap_0p5()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("uulan {}", app_version())))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("FastRemote {}", app_version())))
                         .child(
                             div()
                                 .text_sm()
@@ -1701,7 +1701,7 @@ impl MainView {
         let theme = cx.theme().clone();
         let can_install = crate::update::can_auto_install(&u);
         let busy = stage.is_busy();
-        let title = if u.nightly { format!("有新的测试版（{}）", u.version) } else { format!("uulan 有新版本 {}", u.version) };
+        let title = if u.nightly { format!("有新的测试版（{}）", u.version) } else { format!("FastRemote 有新版本 {}", u.version) };
         let mut detail = format!("当前是 {}", app_version());
         if !u.date.is_empty() {
             detail += &format!("，新版 {} 发布", u.date);

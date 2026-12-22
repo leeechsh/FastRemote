@@ -347,7 +347,7 @@ pub fn create(cfg: Config, client: Client) -> Result<Handle> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             VIEW_CLASS,
-            &HSTRING::from(format!("uulan — {}", client.info.host_name)),
+            &HSTRING::from(format!("FastRemote — {}", client.info.host_name)),
             style,
             x,
             y,
@@ -1136,7 +1136,7 @@ impl Ui {
         let browse = self.conn.borrow().as_ref().map(|c| c.info.file_browse);
         match browse {
             Some(true) => self.file_job(FileJob::Browse),
-            Some(false) => self.set_notice("对方的 uulan 版本较旧，不能浏览它的文件；请先更新对方，或在对方电脑上复制文件后用「接收对方复制的文件」"),
+            Some(false) => self.set_notice("对方的 FastRemote 版本较旧，不能浏览它的文件；请先更新对方，或在对方电脑上复制文件后用「接收对方复制的文件」"),
             None => self.set_notice("未连接，无法传输文件"),
         }
     }
@@ -1699,7 +1699,7 @@ impl Ui {
 
     /// Taskbar / Alt-Tab text; the stats live in the title bar we draw.
     fn update_title(&self) {
-        let title = format!("uulan — {}", self.host_name());
+        let title = format!("FastRemote — {}", self.host_name());
         unsafe {
             let _ = SetWindowTextW(self.hwnd, &HSTRING::from(title));
         }

@@ -6,15 +6,15 @@ use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
 use gpui_kit::*;
 use uulan_core::config::Appearance;
 
-pub const LIGHT: &str = "uulan Light";
-pub const DARK: &str = "uulan Dark";
+pub const LIGHT: &str = "FastRemote Light";
+pub const DARK: &str = "FastRemote Dark";
 
 const THEMES: &str = r##"{
-  "name": "uulan",
-  "author": "uulan",
+  "name": "FastRemote",
+  "author": "FastRemote",
   "themes": [
     {
-      "name": "uulan Dark",
+      "name": "FastRemote Dark",
       "mode": "dark",
       "font.size": 14,
       "radius": 6,
@@ -106,7 +106,7 @@ const THEMES: &str = r##"{
       }
     },
     {
-      "name": "uulan Light",
+      "name": "FastRemote Light",
       "mode": "light",
       "font.size": 14,
       "radius": 6,

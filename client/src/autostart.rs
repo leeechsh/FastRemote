@@ -16,18 +16,18 @@ const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 
 fn has_run(root: HKEY) -> bool {
     let mut n = 0u32;
-    unsafe { RegGetValueW(root, RUN_KEY, w!("uulan"), RRF_RT_REG_SZ, None, None, Some(&mut n)).is_ok() }
+    unsafe { RegGetValueW(root, RUN_KEY, w!("FastRemote"), RRF_RT_REG_SZ, None, None, Some(&mut n)).is_ok() }
 }
 
 fn set_run(root: HKEY, exe: &std::path::Path) -> Result<(), String> {
     let cmd: Vec<u16> = format!("\"{}\" --background", exe.display()).encode_utf16().chain(Some(0)).collect();
-    unsafe { RegSetKeyValueW(root, RUN_KEY, w!("uulan"), REG_SZ.0, Some(cmd.as_ptr().cast()), (cmd.len() * 2) as u32) }
+    unsafe { RegSetKeyValueW(root, RUN_KEY, w!("FastRemote"), REG_SZ.0, Some(cmd.as_ptr().cast()), (cmd.len() * 2) as u32) }
         .ok()
         .map_err(|e| format!("写不进开机启动项：{}", e.message()))
 }
 
 fn delete_run(root: HKEY) -> Result<(), String> {
-    match unsafe { RegDeleteKeyValueW(root, RUN_KEY, w!("uulan")) } {
+    match unsafe { RegDeleteKeyValueW(root, RUN_KEY, w!("FastRemote")) } {
         e if e.is_ok() || e.0 == 2 => Ok(()), // ERROR_FILE_NOT_FOUND: not there
         e => Err(format!("删不掉开机启动项：{}", e.to_hresult().message())),
     }
@@ -83,14 +83,14 @@ fn elevated(on: bool) -> Result<(), String> {
 /// `--set-autostart on|off`, elevated: the all-users entry, and the setup program's choice.
 pub fn set_machine(on: bool) -> anyhow::Result<()> {
     if on {
-        let dir = service::setup_dir().ok_or_else(|| anyhow::anyhow!("uulan 没有安装"))?;
-        set_run(HKEY_LOCAL_MACHINE, &dir.join("uulan.exe")).map_err(anyhow::Error::msg)?;
+        let dir = service::setup_dir().ok_or_else(|| anyhow::anyhow!("FastRemote 没有安装"))?;
+        set_run(HKEY_LOCAL_MACHINE, &dir.join("FastRemote.exe")).map_err(anyhow::Error::msg)?;
     } else {
         delete_run(HKEY_LOCAL_MACHINE).map_err(anyhow::Error::msg)?;
     }
     let v: u32 = on.into();
     let _ = unsafe {
-        RegSetKeyValueW(HKEY_LOCAL_MACHINE, w!("Software\\uulan"), w!("Autostart"), REG_DWORD.0, Some((&v as *const u32).cast()), 4)
+        RegSetKeyValueW(HKEY_LOCAL_MACHINE, w!("Software\\FastRemote"), w!("Autostart"), REG_DWORD.0, Some((&v as *const u32).cast()), 4)
     };
     Ok(())
 }

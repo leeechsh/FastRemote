@@ -573,7 +573,7 @@ unsafe fn cover(wins: &mut Vec<HWND>) -> Result<()> {
         let h = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED,
             CLASS,
-            w!("uulan"),
+            w!("FastRemote"),
             WS_POPUP,
             r.left,
             r.top,
@@ -673,7 +673,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             } else {
                 let mid = (rc.top + rc.bottom) / 2;
                 let main = RECT { bottom: mid + px(18.0), top: mid - px(30.0), ..rc };
-                text(dc, &main, "此电脑正在被远程操作（uulan 隐私屏）", px(28.0), 0x00505050, DT_VCENTER);
+                text(dc, &main, "此电脑正在被远程操作（FastRemote 隐私屏）", px(28.0), 0x00505050, DT_VCENTER);
                 let hint = RECT { top: mid + px(26.0), bottom: mid + px(56.0), ..rc };
                 text(dc, &hint, HOTKEY_HINT, px(16.0), 0x00383838, DT_VCENTER);
             }

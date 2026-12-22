@@ -151,7 +151,7 @@ final class PrivacyScreen {
             }()
             place(hint, in: content, y: 18)
         } else {
-            let main = label("此 Mac 正在被远程操作（uulan 隐私屏）", size: 22, white: 0.32)
+            let main = label("此 Mac 正在被远程操作（FastRemote 隐私屏）", size: 22, white: 0.32)
             let mid = (content.bounds.height - main.frame.height) / 2
             place(main, in: content, y: mid)
             place(label(Self.hint, size: 13, white: 0.24), in: content, y: mid - 32)

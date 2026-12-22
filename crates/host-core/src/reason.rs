@@ -2,12 +2,12 @@
 //! "对方 Mac", from `Host::who`).
 
 pub fn bad_hello(who: &str) -> String {
-    format!("{who}没看懂这边发的连接请求：两边的 uulan 版本可能不一致，请都更新到最新版")
+    format!("{who}没看懂这边发的连接请求：两边的 FastRemote 版本可能不一致，请都更新到最新版")
 }
 
 pub fn version_mismatch(who: &str, viewer: u16) -> String {
     format!(
-        "两边的 uulan 版本不一致，连不上（{who}是协议 v{}，这边是 v{viewer}）：请把两台设备上的 uulan 都更新到最新版",
+        "两边的 FastRemote 版本不一致，连不上（{who}是协议 v{}，这边是 v{viewer}）：请把两台设备上的 FastRemote 都更新到最新版",
         uulan_core::proto::VERSION
     )
 }
@@ -25,5 +25,5 @@ pub fn failed(who: &str, when: &str, e: &anyhow::Error) -> String {
 }
 
 pub fn host_off(who: &str) -> String {
-    format!("{who}上的 uulan 关掉了「允许被控」：在那台电脑的「本机」页打开它")
+    format!("{who}上的 FastRemote 关掉了「允许被控」：在那台电脑的「本机」页打开它")
 }

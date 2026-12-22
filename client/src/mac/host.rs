@@ -1258,7 +1258,7 @@ fn status_text(s: &hc::Status) -> String {
 /// Starts the host, or (running already) takes the new password and status callback and turns
 /// it back on.
 pub fn start(port: u16, password: &str, on_status: Box<dyn Fn(Option<String>) + Send + Sync>) -> anyhow::Result<()> {
-    let tlog = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Logs/uulan/telemetry.jsonl"));
+    let tlog = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Logs/FastRemote/telemetry.jsonl"));
     start_with(port, password, on_status, true, tlog)
 }
 

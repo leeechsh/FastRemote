@@ -114,7 +114,7 @@ impl uulan_ui::HostBackend for WinHost {
         let elevated = host::self_elevated();
         let hint = match (state, running) {
             (None, _) if elevated => {
-                "未安装：uulan 以管理员身份运行，能操作管理员窗口；但锁屏、登录界面和 UAC 授权弹窗出现时，对方看不到也操作不了"
+                "未安装：FastRemote 以管理员身份运行，能操作管理员窗口；但锁屏、登录界面和 UAC 授权弹窗出现时，对方看不到也操作不了"
             }
             (None, _) => "未安装：管理员窗口在前台时对方操作不了；锁屏、登录界面和 UAC 授权弹窗出现时，对方看不到也操作不了",
             (Some(_), false) => "服务已安装但没有运行",
@@ -123,10 +123,10 @@ impl uulan_ui::HostBackend for WinHost {
         };
         let warning = (!running && !elevated).then_some(uulan_ui::PermissionWarning {
             short: "没装系统服务：管理员窗口会挡住远程操作",
-            detail: "uulan 现在以普通权限运行。这台电脑上以管理员身份运行的窗口（任务管理器、安装程序、\
+            detail: "FastRemote 现在以普通权限运行。这台电脑上以管理员身份运行的窗口（任务管理器、安装程序、\
                      UU 远程等远程软件的窗口）在前台时，Windows 会挡住对方的鼠标和键盘，看起来就像鼠标失灵了；\
                      锁屏、登录界面和 UAC 授权弹窗出现时，对方也看不到。点下面的按钮装上系统服务就好，\
-                     或者退出 uulan 后右键它选「以管理员身份运行」。",
+                     或者退出 FastRemote 后右键它选「以管理员身份运行」。",
         });
         let mut list = vec![uulan_ui::Permission {
             name: "锁屏和 UAC 弹窗（系统服务）",

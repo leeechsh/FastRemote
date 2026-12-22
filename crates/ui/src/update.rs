@@ -67,7 +67,7 @@ pub fn check_now(current: &str) -> Result<Option<Update>, String> {
             "--header",
             "Accept: application/vnd.github+json",
             "--user-agent",
-            "uulan-update-check",
+            "FastRemote-update-check",
             RELEASES_URL,
         ])
         .output()
@@ -100,12 +100,12 @@ pub fn spawn(current: String, tx: UnboundedSender<Msg>) {
 /// The file to download from the release page for this computer.
 pub fn asset(u: &Update) -> &'static str {
     match (cfg!(target_os = "macos"), intel_mac(), u.nightly) {
-        (true, false, false) => "uulan-macos-arm64.pkg",
-        (true, false, true) => "uulan-macos-arm64-nightly.pkg",
-        (true, true, false) => "uulan-macos-x64.pkg",
-        (true, true, true) => "uulan-macos-x64-nightly.pkg",
-        (false, _, false) => "uulan-windows-x64-setup.exe",
-        (false, _, true) => "uulan-windows-x64-nightly-setup.exe",
+        (true, false, false) => "FastRemote-macos-arm64.pkg",
+        (true, false, true) => "FastRemote-macos-arm64-nightly.pkg",
+        (true, true, false) => "FastRemote-macos-x64.pkg",
+        (true, true, true) => "FastRemote-macos-x64-nightly.pkg",
+        (false, _, false) => "FastRemote-windows-x64-setup.exe",
+        (false, _, true) => "FastRemote-windows-x64-nightly-setup.exe",
     }
 }
 
@@ -140,7 +140,7 @@ fn temp_installer_path(name: &str) -> Result<(PathBuf, PathBuf), String> {
     if name.is_empty() || name.contains(['/', '\\']) {
         return Err("安装包文件名无效".into());
     }
-    let dir = std::env::temp_dir().join("uulan-update");
+    let dir = std::env::temp_dir().join("FastRemote-update");
     fs::create_dir_all(&dir).map_err(|e| format!("无法创建临时目录：{e}"))?;
     let dest = dir.join(name);
     let part = dir.join(format!("{name}.part"));
@@ -178,7 +178,7 @@ pub fn download_and_launch(u: &Update, mut on_stage: impl FnMut(InstallStage)) -
             "--max-time",
             "600",
             "--user-agent",
-            "uulan-updater",
+            "FastRemote-updater",
             "--output",
         ])
         .arg(&part)
@@ -205,7 +205,7 @@ pub fn download_and_launch(u: &Update, mut on_stage: impl FnMut(InstallStage)) -
             "--max-time",
             "30",
             "--user-agent",
-            "uulan-updater",
+            "FastRemote-updater",
             sums_url,
         ])
         .output()
@@ -243,7 +243,7 @@ fn launch_installer(path: &Path) -> Result<String, String> {
     if !status.success() {
         return Err("打开系统安装器失败，可点击「发布页」手动下载".into());
     }
-    Ok("已打开系统安装器，按提示完成后会自动重启 uulan".into())
+    Ok("已打开系统安装器，按提示完成后会自动重启 FastRemote".into())
 }
 
 #[cfg(windows)]
@@ -272,7 +272,7 @@ fn launch_installer(path: &Path) -> Result<String, String> {
         ShellExecuteW(0, verb.as_ptr(), file.as_ptr(), params.as_ptr(), std::ptr::null(), 0)
     };
     if rc > 32 {
-        Ok("正在后台静默安装更新，完成后会自动重启 uulan".into())
+        Ok("正在后台静默安装更新，完成后会自动重启 FastRemote".into())
     } else if rc == 5 {
         Err("已取消管理员授权，未开始安装".into())
     } else {
@@ -297,11 +297,11 @@ mod tests {
         let p = dir.join("test.pkg");
         fs::write(&p, b"abc").unwrap();
         let good_sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        let sums = format!("{good_sha}  uulan-macos-arm64.pkg\n");
-        assert!(verify_file(&p, &sums, "uulan-macos-arm64.pkg").is_ok());
+        let sums = format!("{good_sha}  FastRemote-macos-arm64.pkg\n");
+        assert!(verify_file(&p, &sums, "FastRemote-macos-arm64.pkg").is_ok());
         assert!(verify_file(&p, &sums, "other.pkg").is_err());
-        let bad = "0000000000000000000000000000000000000000000000000000000000000000  uulan-macos-arm64.pkg\n";
-        assert!(verify_file(&p, bad, "uulan-macos-arm64.pkg").is_err());
+        let bad = "0000000000000000000000000000000000000000000000000000000000000000  FastRemote-macos-arm64.pkg\n";
+        assert!(verify_file(&p, bad, "FastRemote-macos-arm64.pkg").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -310,7 +310,7 @@ mod tests {
         let mut u = Update {
             version: "0.5.0".into(),
             nightly: false,
-            url: "https://github.com/jizizr/uulan/releases/tag/v0.5.0".into(),
+            url: "https://github.com/leeechsh/FastRemote/releases/tag/v0.5.0".into(),
             date: String::new(),
             notes: Vec::new(),
             assets: vec![Asset { name: asset(&Update {
@@ -323,7 +323,7 @@ mod tests {
             }).into(), url: "http://example.com/pkg".into() }],
         };
         assert!(!can_auto_install(&u));
-        u.assets[0].url = "https://github.com/jizizr/uulan/releases/download/v0.5.0/pkg".into();
+        u.assets[0].url = "https://github.com/leeechsh/FastRemote/releases/download/v0.5.0/pkg".into();
         assert!(can_auto_install(&u));
     }
 

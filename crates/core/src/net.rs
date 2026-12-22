@@ -176,7 +176,7 @@ const SMALL_ANSWER_US: u64 = 3_000_000;
 static SMALL_PACKET_HOSTS: Mutex<Vec<std::net::IpAddr>> = Mutex::new(Vec::new());
 
 const SMALL_PACKETS_UNSUPPORTED: &str = "收得到对方的小数据包，但画面的大数据包全被网络丢掉了（常见于 VPN、隧道这类 MTU 偏小的线路）。\
-     需要改用小包传画面，对方的 uulan 版本较旧还不支持，请把对方更新到最新版";
+     需要改用小包传画面，对方的 FastRemote 版本较旧还不支持，请把对方更新到最新版";
 
 #[derive(Default)]
 struct TelemetrySamples {
@@ -846,11 +846,11 @@ pub fn raise_thread_priority() {
 }
 
 /// A HelloAck too short to parse: not a uulan host of a compatible version.
-const SHORT_HELLO_ACK: &str = "被控端的回复不完整：它可能不是 uulan，或两边的 uulan 版本不一致，请都更新到最新版";
+const SHORT_HELLO_ACK: &str = "被控端的回复不完整：它可能不是 FastRemote，或两边的 FastRemote 版本不一致，请都更新到最新版";
 /// No HelloAck in 15 s.
 const HELLO_ACK_TIMEOUT: &str = "等了 15 秒被控端还没有回应：对方电脑可能卡住了或网络很差，请稍后再试";
 /// Closed without a HelloAck: hosts before the refusal reasons, or not uulan at all.
-const HELLO_ACK_CLOSED: &str = "被控端没有回应就断开了连接：对方的 uulan 可能太旧，请两边都更新到最新版后再试";
+const HELLO_ACK_CLOSED: &str = "被控端没有回应就断开了连接：对方的 FastRemote 可能太旧，请两边都更新到最新版后再试";
 
 /// The Hello message. After the password, optional and in this order (older hosts stop reading
 /// early): the window's video area (0×0 = none), then the screen it is shown on.
@@ -1136,7 +1136,7 @@ fn read_hello_ack(tcp: &mut TcpStream) -> Result<(Vec<u8>, Vec<Event>)> {
             }
             continue;
         }
-        break Err(anyhow!("被控端的回复无法识别（类型 {ty:#04x}）：它可能不是 uulan，或两边的 uulan 版本不一致，请都更新到最新版"));
+        break Err(anyhow!("被控端的回复无法识别（类型 {ty:#04x}）：它可能不是 FastRemote，或两边的 FastRemote 版本不一致，请都更新到最新版"));
     };
     let _ = tcp.set_read_timeout(None);
     res

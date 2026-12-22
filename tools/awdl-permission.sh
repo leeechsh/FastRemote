@@ -15,7 +15,7 @@ user=$(id -un)
 if [ "${1:-}" = "--remove" ]; then
   sudo rm -f "$f"
   sudo /sbin/ifconfig awdl0 up
-  rm -f "$HOME/Library/Application Support/uulan/awdl-down"
+  rm -f "$HOME/Library/Application Support/FastRemote/awdl-down"
   echo "removed $f; AWDL is on"
   exit 0
 fi

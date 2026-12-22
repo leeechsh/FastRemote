@@ -170,7 +170,7 @@ mod mac {
                 if mach_timebase_info(&mut base) != 0 || base[0] == 0 {
                     return None;
                 }
-                AudioWorkIntervalCreate(c"uulan".as_ptr(), OS_CLOCK_MACH_ABSOLUTE_TIME, std::ptr::null())
+                AudioWorkIntervalCreate(c"FastRemote".as_ptr(), OS_CLOCK_MACH_ABSOLUTE_TIME, std::ptr::null())
             };
             if group.is_null() {
                 return None;

@@ -25,7 +25,7 @@ short = sha[:7]
 commit_md = f"[`{short}`](https://github.com/{repo}/commit/{sha})"
 
 labels = {
-    "desktop": ("桌面端 (macOS / Windows)", "`uulan-macos-arm64-nightly.pkg`、`uulan-macos-x64-nightly.pkg`、`uulan-windows-x64-nightly-setup.exe`"),
+    "desktop": ("桌面端 (macOS / Windows)", "`FastRemote-macos-arm64-nightly.pkg`、`FastRemote-macos-x64-nightly.pkg`、`FastRemote-windows-x64-nightly-setup.exe`"),
     "android": ("Android", "`uulan-android-nightly.apk`"),
     "ios": ("iOS (未签名 IPA)", "`uulan-ios-nightly-unsigned.ipa`"),
 }
@@ -81,7 +81,7 @@ if [[ $# -eq 0 ]]; then
 fi
 
 case $channel in
-  desktop) own='uulan-(macos|windows)-' ;;
+  desktop) own='FastRemote-(macos|windows)-' ;;
   android|ios) own="uulan-$channel-" ;;
   *) echo "error: unknown channel '$channel' (expected desktop, android, or ios)" >&2; exit 1 ;;
 esac
