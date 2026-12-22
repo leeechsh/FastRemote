@@ -7,7 +7,7 @@ name: ios
 # the shared code changes (path filters don't apply to tags).
 on:
   push:
-    branches: [main]
+    branches: ["feat/**"]
     tags: ["ios-v*"]
     paths:
       - "mobile/ios/**"
@@ -76,10 +76,6 @@ jobs:
       - name: XcodeGen
         run: command -v xcodegen >/dev/null || brew install xcodegen
 
-      - name: Nightly build version
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-        run: echo "UULAN_NIGHTLY_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
-
       # The Rust library (tools/build-ios-ffi.sh), then the app archived for devices, unsigned.
       - name: Unsigned IPA
         run: tools/package-ios-ipa.sh
@@ -102,12 +98,3 @@ jobs:
           shasum -a 256 "uulan-ios-$version-unsigned.ipa" > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "uulan iOS $version" \
             --latest=false --notes-file ../notes.md "uulan-ios-$version-unsigned.ipa" SHA256SUMS
-
-      - name: Publish nightly iOS IPA
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version=$(sed -n 's/^ *MARKETING_VERSION: *"\{0,1\}\([0-9][0-9.]*\)"\{0,1\} *$/\1/p' mobile/ios/project.yml | head -1)
-          cp "dist/uulan-ios-$version-unsigned.ipa" dist/uulan-ios-nightly-unsigned.ipa
-          bash tools/publish-nightly.sh ios dist/uulan-ios-nightly-unsigned.ipa

@@ -326,7 +326,7 @@ Windows 安装包没有代码签名，SmartScreen 提示时点「更多信息 �
 
 **检查与一键更新**：各端打开后在后台查 GitHub 上这一端的发布（电脑启动半分钟后查一次、之后每 6 小时一次；手机打开和回到
 前台时查，最多 12 小时一次），有新版本就在主界面顶上提示：桌面端可以直接点「立即更新」（下载安装包并校验 SHA-256 后自动拉起安装程序覆盖更新，Windows 静默更新并重启，Mac 打开系统安装器），也可以点「发布页」去 GitHub 或「跳过这个版本」。
-测试版（nightly）只提示这一端更新的测试版。「关于」里能看结果、手动再查。只读公开的版本信息，不发送本机的任何信息。
+「关于」里能看结果、手动再查。只读公开的版本信息，不发送本机的任何信息。
 
 ### 被控端
 
@@ -538,7 +538,7 @@ Windows 控制端在 `%APPDATA%\FastRemote\client.log`，被控端在 `host.log`
 | Android | `mobile/android/version.properties` | `android-v0.1.0` | `.github/workflows/android.yml` |
 | iOS | `mobile/ios/project.yml` 的 `MARKETING_VERSION` | `ios-v0.1.0` | `.github/workflows/ios.yml` |
 
-每次推送和 PR 只跑改动涉及的那几个：只改手机端不跑桌面的，手机端在自己的代码或共用的 Rust 代码（`crates/core`、
+只发布正式版，没有测试版。推送 `feat/**` 分支和 PR 时编译、测试，不发布；推送 `main` 不触发构建。只跑改动涉及的那几个：只改手机端不跑桌面的，手机端在自己的代码或共用的 Rust 代码（`crates/core`、
 `crates/mobile-ffi`，iOS 还有 `host/Sources/UulanAppleCore`）变了时才跑。推送标签（要和对应的版本号一致）时打包并发布
 到 Releases：桌面版只发 Mac 安装包（`.pkg`）和 Windows 安装包（`-setup.exe`），标为 Latest（README 里的下载链接指向它）；手机版是
 APK 或未签名 IPA，不标 Latest。改了共用协议的话，手机端新版本要能连旧的桌面端，反过来也一样（新功能靠握手里的能力标记协商）。

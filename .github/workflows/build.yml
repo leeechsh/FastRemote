@@ -5,8 +5,9 @@ name: build
 # don't apply to tags).
 on:
   push:
-    # feat/**: built and tested before they are merged, never published (release and nightly check the ref).
-    branches: [main, "feat/**"]
+    # Only v* tags are published. feat/** is built and tested before it is merged; main isn't built
+    # again, so it doesn't take the few Mac runners from a release.
+    branches: ["feat/**"]
     tags: ["v*"]
     paths-ignore:
       - "mobile/**"
@@ -60,10 +61,6 @@ jobs:
       # GPUI compiles its Metal shaders at build time; newer Xcode ships the Metal compiler separately.
       - name: Metal toolchain
         run: xcrun -f metal >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
-
-      - name: Nightly build version
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-        run: echo "UULAN_NIGHTLY_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
 
       - name: Test
         run: cargo test --workspace --release
@@ -153,10 +150,6 @@ jobs:
         with:
           key: windows
 
-      - name: Nightly build version
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-        run: Add-Content -Path $env:GITHUB_ENV -Value "UULAN_NIGHTLY_SHA=$($env:GITHUB_SHA.Substring(0, 7))"
-
       - name: Test
         run: cargo test --workspace --release
 
@@ -215,30 +208,3 @@ jobs:
           sha256sum $files > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
             --latest --notes-file ../notes.md $files SHA256SUMS
-
-  nightly:
-    name: Nightly pre-release (desktop)
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-    needs: [macos, windows]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
-        with:
-          path: assets
-          merge-multiple: true
-
-      - name: Publish nightly desktop assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mv assets/FastRemote-macos-arm64.pkg assets/FastRemote-macos-arm64-nightly.pkg
-          mv assets/FastRemote-macos-x64.pkg assets/FastRemote-macos-x64-nightly.pkg
-          mv assets/FastRemote-windows-x64-setup.exe assets/FastRemote-windows-x64-nightly-setup.exe
-          bash tools/publish-nightly.sh desktop \
-            assets/FastRemote-macos-arm64-nightly.pkg \
-            assets/FastRemote-macos-x64-nightly.pkg \
-            assets/FastRemote-windows-x64-nightly-setup.exe
