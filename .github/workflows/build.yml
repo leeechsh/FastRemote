@@ -5,7 +5,8 @@ name: build
 # don't apply to tags).
 on:
   push:
-    branches: [main]
+    # feat/**: built and tested before they are merged, never published (release and nightly check the ref).
+    branches: [main, "feat/**"]
     tags: ["v*"]
     paths-ignore:
       - "mobile/**"
