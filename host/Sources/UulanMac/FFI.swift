@@ -57,10 +57,7 @@ private func redirectOutputIfDetached() {
 }
 
 @_cdecl("ls_computer_name")
-public func ls_computer_name() -> UnsafeMutablePointer<CChar>? {
-    // Asked for by every discovery reply, on a Rust thread without a pool (HostAdapters.swift).
-    autoreleasepool { cString(computerName()) }
-}
+public func ls_computer_name() -> UnsafeMutablePointer<CChar>? { cString(computerName()) }
 
 /// "192.168.1.20 (en0)\n10.0.0.5 (en1)"
 @_cdecl("ls_local_addresses")

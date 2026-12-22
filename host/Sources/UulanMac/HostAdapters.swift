@@ -837,19 +837,14 @@ final class HostSessionAdapter {
 }
 
 // MARK: - C interface (Rust → Swift)
-//
-// Rust's threads have no autorelease pool, so what a call autoreleases stays until its thread ends:
-// never, for host-discovery and host-udp-rx. Calls that come again and again bring their own pool.
 
 /// The displays: JSON [{id, w, h, main, name}] (main first).
 @_cdecl("ls_hs_displays")
 public func ls_hs_displays() -> UnsafeMutablePointer<CChar>? {
-    autoreleasepool {
-        let list: [[String: Any]] = DisplayInfo.all().map {
-            ["id": Int($0.id), "w": $0.pixelWidth, "h": $0.pixelHeight, "main": $0.isMain, "name": $0.name]
-        }
-        return jsonCString(any: list)
+    let list: [[String: Any]] = DisplayInfo.all().map {
+        ["id": Int($0.id), "w": $0.pixelWidth, "h": $0.pixelHeight, "main": $0.isMain, "name": $0.name]
     }
+    return jsonCString(any: list)
 }
 
 /// A viewer's session: wakes the display it wants (or makes a virtual one if this Mac has none)
@@ -947,38 +942,30 @@ public func ls_hs_video_stop(_ id: UInt64) { session(id)?.stopVideo() }
 
 @_cdecl("ls_hs_key")
 public func ls_hs_key(_ id: UInt64, _ keyCode: UInt16, _ down: Bool, _ isRepeat: Bool) {
-    autoreleasepool { session(id)?.injector?.key(keyCode: keyCode, down: down, isRepeat: isRepeat) }
+    session(id)?.injector?.key(keyCode: keyCode, down: down, isRepeat: isRepeat)
 }
 
 @_cdecl("ls_hs_button")
 public func ls_hs_button(_ id: UInt64, _ button: UInt8, _ down: Bool, _ x: UInt16, _ y: UInt16, _ atCurrent: Bool) {
-    autoreleasepool { session(id)?.injector?.mouseButton(button, down: down, x: x, y: y, atCurrent: atCurrent) }
+    session(id)?.injector?.mouseButton(button, down: down, x: x, y: y, atCurrent: atCurrent)
 }
 
 @_cdecl("ls_hs_scroll")
 public func ls_hs_scroll(_ id: UInt64, _ dx: Int16, _ dy: Int16, _ precise: Bool) {
-    autoreleasepool { session(id)?.injector?.scroll(dx: dx, dy: dy, precise: precise) }
+    session(id)?.injector?.scroll(dx: dx, dy: dy, precise: precise)
 }
 
 @_cdecl("ls_hs_move")
-public func ls_hs_move(_ id: UInt64, _ x: UInt16, _ y: UInt16) {
-    autoreleasepool { session(id)?.injector?.mouseMove(x: x, y: y) }
-}
+public func ls_hs_move(_ id: UInt64, _ x: UInt16, _ y: UInt16) { session(id)?.injector?.mouseMove(x: x, y: y) }
 
 @_cdecl("ls_hs_rel")
-public func ls_hs_rel(_ id: UInt64, _ dx: Int16, _ dy: Int16) {
-    autoreleasepool { session(id)?.injector?.mouseRelative(dx: dx, dy: dy) }
-}
+public func ls_hs_rel(_ id: UInt64, _ dx: Int16, _ dy: Int16) { session(id)?.injector?.mouseRelative(dx: dx, dy: dy) }
 
 @_cdecl("ls_hs_release_all")
-public func ls_hs_release_all(_ id: UInt64) {
-    autoreleasepool { session(id)?.injector?.releaseAll() }
-}
+public func ls_hs_release_all(_ id: UInt64) { session(id)?.injector?.releaseAll() }
 
 @_cdecl("ls_hs_paste")
-public func ls_hs_paste(_ id: UInt64) {
-    autoreleasepool { session(id)?.injector?.paste() }
-}
+public func ls_hs_paste(_ id: UInt64) { session(id)?.injector?.paste() }
 
 @_cdecl("ls_hs_cursor_start")
 public func ls_hs_cursor_start(_ id: UInt64, _ scale: Float) { session(id)?.startCursor(scale: scale) }
