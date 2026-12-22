@@ -528,3 +528,12 @@ fn run_cli(cli: Cli) -> Result<()> {
     let _ = SessionCtl::default();
     bail!("the viewer window opens from the main window; use --headless here");
 }
+
+#[cfg(test)]
+mod tests {
+    /// Otherwise the app calls itself the old version and offers the update it already is.
+    #[test]
+    fn the_window_shows_the_apps_version() {
+        assert_eq!(uulan_ui::VERSION, env!("CARGO_PKG_VERSION"), "crates/ui/Cargo.toml and client/Cargo.toml need the same version");
+    }
+}

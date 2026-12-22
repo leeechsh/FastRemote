@@ -534,7 +534,7 @@ Windows 控制端在 `%APPDATA%\FastRemote\client.log`，被控端在 `host.log`
 
 | | 版本号在 | 发布标签 | CI |
 |---|---|---|---|
-| 桌面（Mac、Windows） | `client/Cargo.toml` | `v0.4.1` | `.github/workflows/build.yml` |
+| 桌面（Mac、Windows） | `client`、`crates/core`、`crates/host-core`、`crates/ui` 的 `Cargo.toml`，四个一起改 | `v0.4.1` | `.github/workflows/build.yml` |
 | Android | `mobile/android/version.properties` | `android-v0.1.0` | `.github/workflows/android.yml` |
 | iOS | `mobile/ios/project.yml` 的 `MARKETING_VERSION` | `ios-v0.1.0` | `.github/workflows/ios.yml` |
 

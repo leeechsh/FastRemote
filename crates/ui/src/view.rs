@@ -2194,7 +2194,7 @@ fn format_app_version(pkg: &str, nightly_sha: Option<&str>) -> String {
 
 /// This build's version: "0.4.0", or "0.4.0-nightly (abc1234)" from CI's nightly builds.
 pub(crate) fn app_version() -> String {
-    format_app_version(env!("CARGO_PKG_VERSION"), option_env!("UULAN_NIGHTLY_SHA"))
+    format_app_version(crate::VERSION, option_env!("UULAN_NIGHTLY_SHA"))
 }
 
 #[cfg(test)]

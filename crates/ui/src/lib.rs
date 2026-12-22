@@ -19,6 +19,10 @@ use uulan_core::session::{SessionCtl, SessionEnd, SessionRequest};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// The version「关于」shows and the update check compares with the releases: this crate's, so it has
+/// to go up together with the app's (client/Cargo.toml; a test there compares them).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// The app icon's pixels (RGBA, `size`×`size`), for packaging.
 pub fn app_icon_rgba(size: u32, badge: bool) -> Vec<u8> {
     icon::rgba(size, badge)
