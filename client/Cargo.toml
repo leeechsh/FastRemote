@@ -1,11 +1,11 @@
 [package]
 name = "uulan"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/jizizr/uulan"
+repository = "https://github.com/leeechsh/FastRemote"
 publish = false
-description = "uulan for Windows and macOS: viewer, host and the shared GPUI main window"
+description = "FastRemote for Windows and macOS: viewer, host and the shared GPUI main window"
 build = "build.rs"
 
 [[bin]]
