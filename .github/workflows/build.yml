@@ -34,13 +34,93 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The engine of remote connections: FastPeer's libfastp2p, built from this commit of
+  # leeechsh/fastpeer (its session API is on main from 49576c2 on). Change it to take another engine.
+  FASTPEER_COMMIT: 49576c2eeb9f898f0690b887b2871729adb8c253
 
 jobs:
+  # Built as FastPeer's own workflow builds it: both Mac targets on the Intel image (clang
+  # cross-compiles to arm64), Windows with MinGW on Linux. Without FASTP2P_BUILTIN_TRUST: FastRemote
+  # carries the gateway's CA itself.
+  engine:
+    name: Engine (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15-intel, target: macos-arm64, arch: arm64 }
+          - { runner: macos-15-intel, target: macos-x86_64, arch: x86_64 }
+          - { runner: ubuntu-24.04, target: windows-x86_64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: leeechsh/fastpeer
+          ref: ${{ env.FASTPEER_COMMIT }}
+          path: fastpeer
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: MinGW
+        if: matrix.target == 'windows-x86_64'
+        run: |
+          sudo apt-get -o Acquire::Retries=4 update -qq
+          sudo apt-get -o Acquire::Retries=4 install -y gcc-mingw-w64-x86-64 ninja-build
+      - uses: actions/cache@v4
+        with:
+          path: ~/fastp2p-dev/cross
+          key: engine-deps-${{ matrix.target }}-${{ hashFiles('fastpeer/deps.lock.json', 'fastpeer/scripts/build-deps.py') }}
+      - name: Dependencies
+        working-directory: fastpeer
+        run: python3 scripts/build-deps.py ${{ matrix.target }} ${{ matrix.target == 'windows-x86_64' && '--windows-curl-openssl' || '' }}
+      - name: Build (Mac)
+        if: matrix.target != 'windows-x86_64'
+        working-directory: fastpeer
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DFASTP2P_DEPS_ROOT="$HOME/fastp2p-dev/cross/prefix/${{ matrix.target }}"
+          cmake --build build --parallel 3 --target fastp2p
+          mkdir -p ../engine
+          cp -L build/libfastp2p.dylib ../engine/libfastp2p.dylib
+          strip -x ../engine/libfastp2p.dylib
+          lipo -archs ../engine/libfastp2p.dylib | grep -qx ${{ matrix.arch }}
+          # Nothing but the system's: the app carries this one file.
+          otool -L ../engine/libfastp2p.dylib
+          ! otool -L ../engine/libfastp2p.dylib | tail -n +3 | grep -v -e '^[[:space:]]*/System/Library/' -e '^[[:space:]]*/usr/lib/'
+      - name: Build (Windows)
+        if: matrix.target == 'windows-x86_64'
+        working-directory: fastpeer
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/windows-x86_64.cmake" \
+            -DFASTP2P_DEPS_ROOT="$HOME/fastp2p-dev/cross/prefix/windows-x86_64"
+          cmake --build build --parallel 4 --target fastp2p
+          mkdir -p ../engine
+          x86_64-w64-mingw32-strip --strip-unneeded -o ../engine/fastp2p.dll build/fastp2p.dll
+          cp "$(find /usr -name libwinpthread-1.dll -path '*x86_64-w64-mingw32*' | head -1)" ../engine/
+          # The installer carries these two: anything else it needs must come with Windows.
+          x86_64-w64-mingw32-objdump -p ../engine/fastp2p.dll | grep 'DLL Name'
+          ! x86_64-w64-mingw32-objdump -p ../engine/fastp2p.dll | grep 'DLL Name' | grep -i -e 'lib.*\.dll' | grep -v -i libwinpthread-1.dll
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-${{ matrix.target }}
+          path: engine/
+          if-no-files-found: error
+
   macos:
     name: macOS app + tests
+    needs: engine
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine-macos-arm64
+          path: engine/arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine-macos-x86_64
+          path: engine/x86_64
 
       # Same Xcode as the Mac it's developed on, so code that builds there builds here
       # (the image's default is older and lacks newer Swift syntax).
@@ -99,9 +179,10 @@ jobs:
 
       - name: Package
         run: |
-          tools/package-mac.sh
-          tools/package-mac.sh --intel
+          FASTREMOTE_ENGINE_LIB=$PWD/engine/arm64/libfastp2p.dylib tools/package-mac.sh
+          FASTREMOTE_ENGINE_LIB=$PWD/engine/x86_64/libfastp2p.dylib tools/package-mac.sh --intel
           codesign -d -r- dist/FastRemote.app dist/intel/FastRemote.app
+          dist/FastRemote.app/Contents/MacOS/FastRemote --remote check
 
       # The installer package (install and update: quits the running app, preserves TCC grants
       # across matching signatures, starts it again).
@@ -139,12 +220,18 @@ jobs:
           sudo installer -pkg FastRemote-macos-x64.pkg -target /
           /Applications/FastRemote.app/Contents/MacOS/FastRemote --help
           /Applications/FastRemote.app/Contents/MacOS/FastRemote --host-probe
+          /Applications/FastRemote.app/Contents/MacOS/FastRemote --remote check
 
   windows:
     name: Windows exe + setup + tests
+    needs: engine
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine-windows-x86_64
+          path: engine
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -162,8 +249,19 @@ jobs:
       # program is shipped: the system service and virtual monitor driver come with it.
       - name: Package
         run: |
+          $env:FASTREMOTE_ENGINE_DIR = "$PWD\engine"
           ./tools/package-windows.ps1
           Copy-Item dist/FastRemote-setup.exe FastRemote-windows-x64-setup.exe
+
+      # The setup program carries the engine, and beside the exe it loads. (Not installed here: the
+      # setup program also installs a service and a display driver, and starts the app.)
+      - name: Engine in the setup program, and it loads
+        run: |
+          $files = 7z l FastRemote-windows-x64-setup.exe
+          foreach ($f in 'fastp2p.dll', 'libwinpthread-1.dll') { if (-not ($files | Select-String -SimpleMatch $f)) { throw "no $f in the setup program" } }
+          Copy-Item engine\* dist\
+          $p = Start-Process -Wait -PassThru -NoNewWindow dist\FastRemote.exe -ArgumentList '--remote', 'check'
+          if ($p.ExitCode -ne 0) { throw "the engine did not load (exit $($p.ExitCode))" }
 
       - uses: actions/upload-artifact@v4
         with:

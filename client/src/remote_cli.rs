@@ -72,6 +72,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             remote::pair(node, step, rx)?;
             println!("已配对，地址是 {}{node}", remote::SCHEME);
         }
+        ["check"] => {
+            uulan_core::engine::available()?;
+            println!("远程连接组件已加载");
+        }
         ["list"] => {
             let b = remote::book();
             println!("本机：{}{}，网关：{}", remote::SCHEME, b.node, remote::gateway().as_deref().unwrap_or("没有登录"));
@@ -85,7 +89,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 println!("可以控制本机的设备 {}（{}）", p.name, p.node);
             }
         }
-        _ => return Err("--remote signin [microsoft|choose] [--code|--no-browser] | signout | login CLIENT_JSON [NAME] | pair NODE | list".into()),
+        _ => return Err("--remote signin [microsoft|choose] [--code|--no-browser] | signout | login CLIENT_JSON [NAME] | pair NODE | list | check".into()),
     }
     Ok(())
 }

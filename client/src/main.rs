@@ -45,6 +45,7 @@ usage: FastRemote                      open the main window
        FastRemote --remote login CLIENT_JSON [NAME]   take the FastPeer gateway login from there
        FastRemote --remote pair NODE   pair with a computer, to control it as fastpeer:NODE
        FastRemote --remote list        this device, and those it is paired with
+       FastRemote --remote check       whether this build has remote connections (its engine loads)
 
   --port N            control port on the host (default 47800; UDP uses N+1)
   --password PW       host password (default: the one saved by the launcher)
