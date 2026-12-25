@@ -39,7 +39,8 @@ env:
   FASTPEER_COMMIT: 49576c2eeb9f898f0690b887b2871729adb8c253
 
 jobs:
-  # Built as FastPeer's own workflow builds it: both Mac targets on the Intel image (clang
+  # Built whole, as FastPeer's own workflow builds it (the target `fastp2p` is also the name of the
+  # command-line program's file, which Ninja builds instead): both Mac targets on the Intel image (clang
   # cross-compiles to arm64), Windows with MinGW on Linux. Without FASTP2P_BUILTIN_TRUST: FastRemote
   # carries the gateway's CA itself.
   engine:
@@ -80,7 +81,7 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DFASTP2P_DEPS_ROOT="$HOME/fastp2p-dev/cross/prefix/${{ matrix.target }}"
-          cmake --build build --parallel 3 --target fastp2p
+          cmake --build build --parallel 3
           mkdir -p ../engine
           cp -L build/libfastp2p.dylib ../engine/libfastp2p.dylib
           strip -x ../engine/libfastp2p.dylib
@@ -94,7 +95,7 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/windows-x86_64.cmake" \
             -DFASTP2P_DEPS_ROOT="$HOME/fastp2p-dev/cross/prefix/windows-x86_64"
-          cmake --build build --parallel 4 --target fastp2p
+          cmake --build build --parallel 4
           mkdir -p ../engine
           x86_64-w64-mingw32-strip --strip-unneeded -o ../engine/fastp2p.dll build/fastp2p.dll
           cp "$(find /usr -name libwinpthread-1.dll -path '*x86_64-w64-mingw32*' | head -1)" ../engine/
