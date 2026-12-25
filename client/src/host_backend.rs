@@ -140,6 +140,11 @@ impl uulan_ui::HostBackend for WinHost {
         }
     }
 
+    fn host_signer(&self) -> Option<Box<dyn uulan_core::account::Signer + Send>> {
+        let dir = app_dir().filter(|_| self.service_mode())?;
+        Some(Box::new(service::HostSigner(dir)))
+    }
+
     fn disconnect(&self) {
         if let Some(s) = self.server.lock().unwrap().as_ref() {
             return s.disconnect();

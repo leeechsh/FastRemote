@@ -50,6 +50,9 @@ pub enum Msg {
     /// How the pairing with this number goes, and ended.
     PairStep(u64, uulan_core::remote::PairStep),
     Paired(u64, Result<(), String>),
+    /// The account sign-in with this number ended.
+    SignedIn(u64, Result<uulan_core::remote::AccountInfo, String>),
+    SignedOut(u64, Result<(), String>),
 }
 
 /// 检查更新：后台定时查（update::spawn），也能在「关于」里手动查。
@@ -223,6 +226,10 @@ pub struct AppState {
     pub remote: RemoteView,
     pub remote_error: Option<String>,
     pub pairing: Option<Pairing>,
+    /// An account sign-in going on: set to give it up.
+    pub signing_in: Option<(u64, Arc<AtomicBool>)>,
+    /// What the last sign-in or sign-out came to, for people.
+    pub remote_note: Option<String>,
     remote_kick: Arc<AtomicBool>,
     tx: mpsc::UnboundedSender<Msg>,
     _rx: Task<()>,
@@ -361,6 +368,8 @@ impl AppState {
             remote: RemoteView::default(),
             remote_error: None,
             pairing: None,
+            signing_in: None,
+            remote_note: None,
             remote_kick: Arc::default(),
             tx,
             _rx: rx_task,
@@ -400,6 +409,8 @@ impl AppState {
             remote: RemoteView::default(),
             remote_error: None,
             pairing: None,
+            signing_in: None,
+            remote_note: None,
             remote_kick: Arc::default(),
             tx,
             _rx: rx_task,
@@ -496,6 +507,8 @@ impl AppState {
                 }
             }
             Msg::Paired(id, r) => self.paired(id, r, cx),
+            Msg::SignedIn(id, r) => self.signed_in(id, r, cx),
+            Msg::SignedOut(_, r) => self.signed_out(r, cx),
             Msg::LogsExported(r) => {
                 self.log_export = match r {
                     Ok(path) => {

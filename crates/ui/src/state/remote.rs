@@ -3,7 +3,7 @@
 
 use super::*;
 use std::sync::mpsc::{channel, Sender};
-use uulan_core::remote::{self, Book, HostState, PairStep, Status};
+use uulan_core::remote::{self, AccountInfo, Book, HostState, PairStep, Status};
 
 /// What the pages show, read once a second (state files, the engine, on Windows the service).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -11,6 +11,8 @@ pub struct RemoteView {
     /// This build has the engine: otherwise nothing of this is shown.
     pub available: bool,
     pub gateway: Option<String>,
+    /// Signed in with an account (otherwise a FastPeer configuration, if `gateway`).
+    pub account: Option<AccountInfo>,
     pub book: Book,
     /// This process's login (a viewer logs in when it first connects).
     pub login: Status,
@@ -42,6 +44,7 @@ impl AppState {
         RemoteView {
             available: true,
             gateway: remote::gateway(),
+            account: remote::account_info(),
             book: remote::book(),
             login: remote::status(),
             host: host.map(|h| h.remote_state()).unwrap_or_default(),
@@ -184,12 +187,84 @@ impl AppState {
         self.change_remote(r, cx);
     }
 
+    /// Signs in with an account in the browser (`provider`: empty to choose there). The page that
+    /// opens says what to do; this computer waits for it to come back.
+    pub fn remote_sign_in(&mut self, provider: &str, cx: &mut Context<Self>) {
+        if self.signing_in.is_some() {
+            return;
+        }
+        let id = self.next_session;
+        self.next_session += 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, give_up, provider, host) = (self.tx.clone(), cancel.clone(), provider.to_string(), self.host());
+        let spawned = std::thread::Builder::new().name("sign-in".into()).spawn(move || {
+            let signer = host.and_then(|h| h.host_signer());
+            let r = remote::sign_in(&provider, &uulan_core::account::open_browser, None, &give_up, signer.as_deref());
+            if r.is_ok() {
+                // Says right away whether it works.
+                let _ = remote::engine();
+            }
+            let _ = tx.unbounded_send(Msg::SignedIn(id, r));
+        });
+        match spawned {
+            Ok(_) => {
+                self.signing_in = Some((id, cancel));
+                (self.remote_error, self.remote_note) = (None, Some("已在浏览器中打开登录页面，完成后回到这里".into()));
+            }
+            Err(e) => self.remote_error = Some(format!("无法开始登录：{e}")),
+        }
+        cx.notify();
+    }
+
+    pub fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, cancel)) = self.signing_in.take() {
+            cancel.store(true, Relaxed);
+        }
+        self.remote_note = None;
+        cx.notify();
+    }
+
+    pub(super) fn signed_in(&mut self, id: u64, r: Result<AccountInfo, String>, cx: &mut Context<Self>) {
+        // Given up: the person knows.
+        if self.signing_in.take_if(|(i, _)| *i == id).is_none() {
+            return;
+        }
+        self.remote_note = r.as_ref().ok().map(|a| format!("已登录 {}", a.who()));
+        self.apply_remote();
+        self.change_remote(r.map(drop).map_err(|e| if e == uulan_core::account::CANCELLED { String::new() } else { e }), cx);
+        if self.remote_error.as_deref() == Some("") {
+            self.remote_error = None;
+        }
+    }
+
+    /// Takes this computer out of its account (or forgets the FastPeer configuration). The login
+    /// site may be slow: in the background.
     pub fn remote_logout(&mut self, cx: &mut Context<Self>) {
-        self.change_remote(remote::remove_login(), cx);
+        if remote::account_info().is_none() {
+            self.remote_note = None;
+            return self.change_remote(remote::remove_login(), cx);
+        }
+        let (tx, host, id) = (self.tx.clone(), self.host(), self.next_session);
+        self.next_session += 1;
+        self.remote_note = Some("正在退出登录…".into());
+        let _ = std::thread::Builder::new().name("sign-out".into()).spawn(move || {
+            let signer = host.and_then(|h| h.host_signer());
+            let r = remote::sign_out(signer.as_deref());
+            let _ = tx.unbounded_send(Msg::SignedOut(id, r));
+        });
+        cx.notify();
+    }
+
+    pub(super) fn signed_out(&mut self, r: Result<(), String>, cx: &mut Context<Self>) {
+        self.remote_note = r.is_ok().then(|| "已退出登录".into());
+        self.change_remote(r, cx);
     }
 
     /// This computer's name at the gateway. Err: what is wrong with it.
     pub fn set_remote_node(&mut self, name: &str, cx: &mut Context<Self>) -> Result<(), &'static str> {
+        if remote::account_info().is_some() {
+            return Err("登录账号时，设备名由账号登记，不能改。要改名，先退出登录");
+        }
         let name = remote::check_node(name)?.to_string();
         self.change_remote(remote::update_book(|b| b.node = name), cx);
         Ok(())

@@ -25,6 +25,10 @@ pictures = ["dep:image", "dep:moxcms", "dep:png"]
 # (A browser has no sockets, and socket2 doesn't build there.)
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 socket2 = "0.5"
+# The account login: this device signs with its key, and proves the login is its own (PKCE).
+ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize"] }
+sha2 = "0.10"
+getrandom = "0.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

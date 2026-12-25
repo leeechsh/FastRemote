@@ -136,6 +136,11 @@ pub trait HostBackend: Send + Sync {
             eprintln!("remote: {e}");
         }
     }
+    /// A host in another process that takes the sessions from other devices (the Windows service):
+    /// an account signs in with its key, and this process gets a token from it.
+    fn host_signer(&self) -> Option<Box<dyn uulan_core::account::Signer + Send>> {
+        None
+    }
     /// Permissions the host needs and whether they are granted (empty: none needed).
     fn permissions(&self) -> Vec<Permission> {
         Vec::new()

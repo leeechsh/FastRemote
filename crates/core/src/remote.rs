@@ -4,7 +4,11 @@
 //! session only opens with that key.
 //!
 //! The address of a computer reached this way is `fastpeer:NODE`, wherever an IP address could be.
+//!
+//! The login is either an account's (`sign_in`: the login site gives this device's key a token) or
+//! a FastPeer configuration someone picked (`import_login`), for a gateway of their own.
 
+use crate::account::{self, Grant, Signer};
 use crate::engine::{self, Engine, Key, Priority, Session, ON_OPEN, ON_PENDING};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -101,16 +105,25 @@ impl Book {
 /// computer (the Windows system host, which has a folder, a key and paired devices of its own):
 /// the login, the name, and whether remote connections are allowed.
 pub fn follow(from: &Path) -> Result<(), String> {
-    type Times = [Option<std::time::SystemTime>; 2];
+    type Times = [Option<std::time::SystemTime>; 3];
     static SEEN: Mutex<Option<Times>> = Mutex::new(None);
     let at = |f: &str| std::fs::metadata(from.join(f)).and_then(|m| m.modified()).ok();
-    let now = [at("remote-login.json"), at("remote.json")];
+    let now = [at("remote-login.json"), at("remote.json"), at(HOST_LOGIN)];
     let mut seen = SEEN.lock().unwrap();
     if *seen == Some(now) {
         return Ok(());
     }
     *seen = Some(now);
+    let host = from.join(HOST_LOGIN);
     match now[0] {
+        // An account's token is for the key of the app: the app got one for this host's.
+        Some(_) if host.exists() => take_login(&host, &dir()?, true)?,
+        Some(_) if read_login(&from.join("remote-login.json")).is_some_and(|l| l["account"].is_object()) => {
+            if gateway().is_some() {
+                remove_login()?;
+            }
+            return Err("FastRemote 登录账号时没有为后台服务领到凭据：请在 FastRemote 里退出登录，再重新登录".into());
+        }
         Some(_) => take_login(&from.join("remote-login.json"), &dir()?, true)?,
         None if gateway().is_some() => remove_login()?,
         None => {}
@@ -233,6 +246,11 @@ fn take_login(from: &Path, dir: &Path, beside: bool) -> Result<(), String> {
         net.remove(k);
     }
     let mut login = json!({ "network": net });
+    // What this app got for the system host. A configuration of FastPeer's own may name its
+    // account too, but its token is for FastPeer's key: no account of this app's.
+    if let Some(a) = v["account"].as_object().filter(|a| beside && a.values().all(Value::is_string)) {
+        login["account"] = Value::Object(a.clone());
+    }
     if let Some(ca) = v["CACertFile"].as_str().filter(|s| !s.is_empty()) {
         if beside && ca != "remote-ca.pem" {
             return Err("登录配置里的 CA 证书不在它旁边，请重新导入登录配置".into());
@@ -255,9 +273,155 @@ pub fn remove_login() -> Result<(), String> {
     }
 }
 
-fn login() -> Option<Value> {
-    serde_json::from_slice(&std::fs::read(dir().ok()?.join("remote-login.json")).ok()?).ok()
+// ---- the account ------------------------------------------------------------------
+
+/// The account this computer is signed in with.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AccountInfo {
+    pub site: String,
+    pub provider: String,
+    pub label: String,
+    /// The name the token is for.
+    pub node: String,
+    /// The key that signed in, in hex: this device's, or the system host's that vouched for it.
+    pub key: String,
 }
+
+impl AccountInfo {
+    /// "Ada（Microsoft）"
+    pub fn who(&self) -> String {
+        match (self.label.as_str(), account::provider_name(&self.provider)) {
+            ("", p) => p.to_string(),
+            (l, "") => l.to_string(),
+            (l, p) => format!("{l}（{p}）"),
+        }
+    }
+}
+
+pub fn account_info() -> Option<AccountInfo> {
+    serde_json::from_value(login()?.get("account")?.clone()).ok()
+}
+
+/// Where an account signs in: the login site, the gateway that takes its tokens and that
+/// gateway's CA. Others than the built-in ones are for tests.
+fn account_service() -> Result<(String, String, u16, Option<Vec<u8>>), String> {
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+    let site = account::site(&var("FASTREMOTE_LOGIN_URL").unwrap_or_else(|| account::DEFAULT_SITE.into()))?;
+    let Some(gateway) = var("FASTREMOTE_LOGIN_GATEWAY") else {
+        let (host, port) = account::DEFAULT_GATEWAY;
+        return Ok((site, host.into(), port, Some(account::DEFAULT_CA.as_bytes().to_vec())));
+    };
+    let (host, port) = gateway.rsplit_once(':').and_then(|(h, p)| Some((h.to_string(), p.parse().ok()?))).ok_or("FASTREMOTE_LOGIN_GATEWAY 要写成 主机:端口")?;
+    let ca = match var("FASTREMOTE_LOGIN_CA") {
+        Some(f) => Some(std::fs::read(f).map_err(|e| format!("无法读取 FASTREMOTE_LOGIN_CA：{e}"))?),
+        None => None,
+    };
+    Ok((site, host, port, ca))
+}
+
+/// The login file of a token, with the CA beside it.
+fn write_account(dir: &Path, file: &str, g: &Grant, site: &str, gateway: &(String, u16, Option<Vec<u8>>), key: &str) -> Result<(), String> {
+    let mut login = json!({
+        "network": { "ServerHost": gateway.0, "ServerPort": gateway.1, "Token": g.token },
+        "account": { "site": site, "provider": g.provider, "label": g.label, "node": g.node, "key": key },
+    });
+    // Tests on this computer's address: no probes of the outside world.
+    let extra = std::env::var("FASTREMOTE_LOGIN_NETWORK").ok().filter(|_| cfg!(debug_assertions));
+    if let (Some(Value::Object(extra)), Some(net)) = (extra.and_then(|e| serde_json::from_str(&e).ok()), login["network"].as_object_mut()) {
+        net.extend(extra);
+    }
+    if let Some(pem) = &gateway.2 {
+        write_private(&dir.join("remote-ca.pem"), pem)?;
+        login["CACertFile"] = "remote-ca.pem".into();
+    }
+    write_private(&dir.join(file), login.to_string().as_bytes())
+}
+
+/// Signs this computer in with an account (`provider`: empty to choose on the site), and logs in
+/// to the gateway with the token. `host`: a system host of this computer, which takes the sessions
+/// from other devices (Windows): it is the one signed in, under this computer's name, and this app
+/// gets a token of its own from it.
+pub fn sign_in(
+    provider: &str,
+    open: &dyn Fn(&str) -> Result<(), String>,
+    paste: Option<&dyn Fn() -> Result<String, String>>,
+    cancel: &AtomicBool,
+    host: Option<&(dyn Signer + Send)>,
+) -> Result<AccountInfo, String> {
+    let (site, gw_host, gw_port, ca) = account_service()?;
+    let gateway = (gw_host, gw_port, ca);
+    let me = account::Seed(seed()?);
+    let device = DEVICE_NAME.get().cloned().unwrap_or_default();
+    let mut node = book().node;
+    let signer: &dyn Signer = match host {
+        Some(h) => h,
+        None => &me,
+    };
+    let l = account::Login { site: &site, provider, device: &device, node: &node, open, paste, cancel };
+    let g = account::sign_in(&l, signer)?;
+    let key = hex(&signer.key()?);
+    let dir = dir()?;
+    let mine = match host {
+        Some(h) => {
+            let viewer = viewer_node(&g.node);
+            let mine = account::vouch(&site, h, &me, &viewer, &device).map_err(|e| format!("已登录，但没能为本程序领到凭据：{e}"))?;
+            write_account(&dir, HOST_LOGIN, &g, &site, &gateway, &key)?;
+            Grant { provider: g.provider.clone(), label: g.label.clone(), ..mine }
+        }
+        None => {
+            let _ = std::fs::remove_file(dir.join(HOST_LOGIN));
+            g.clone()
+        }
+    };
+    stop();
+    write_account(&dir, "remote-login.json", &mine, &site, &gateway, &key)?;
+    node.clone_from(&g.node);
+    update_book(|b| b.node = node)?;
+    *REFUSED.lock().unwrap() = None;
+    account_info().ok_or_else(|| "登录信息没有保存下来".into())
+}
+
+/// The name of an app beside a system host of the same computer.
+fn viewer_node(node: &str) -> String {
+    let mut n = node.to_string();
+    n.truncate(29);
+    n + "-v"
+}
+
+/// Takes this computer out of its account: the login site first, so that it is not left in the
+/// account with nobody to take it out. `host`: the system host, if it signed in.
+pub fn sign_out(host: Option<&(dyn Signer + Send)>) -> Result<(), String> {
+    let Some(a) = account_info() else {
+        return remove_login();
+    };
+    let me = account::Seed(seed()?);
+    let signer: &dyn Signer = match host {
+        Some(h) if h.key().is_ok_and(|k| hex(&k) == a.key) => h,
+        _ if account::Signer::key(&me).is_ok_and(|k| hex(&k) == a.key) => &me,
+        _ => return Err("登录时用的是后台服务的密钥，现在联系不上后台服务。请确认 FastRemote 的后台服务在运行".into()),
+    };
+    account::sign_out(&a.site, signer).map_err(|e| format!("没有退出登录：{e}"))?;
+    let _ = std::fs::remove_file(dir()?.join(HOST_LOGIN));
+    remove_login()
+}
+
+/// For an app beside this process (the Windows system host): this device's key signs a message
+/// of the login site, and nothing else.
+pub fn sign_for_app(message: &[u8]) -> Result<[u8; 64], String> {
+    account::Seed(seed()?).sign(message)
+}
+
+fn login() -> Option<Value> {
+    read_login(&dir().ok()?.join("remote-login.json"))
+}
+
+fn read_login(path: &Path) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// What an app that signs in for the Windows system host leaves it: that host's own token.
+pub const HOST_LOGIN: &str = "remote-login-host.json";
 
 /// The gateway's address, if there is a login.
 pub fn gateway() -> Option<String> {
@@ -341,6 +505,10 @@ static ENGINE: Mutex<Option<(String, Arc<Engine>)>> = Mutex::new(None);
 
 /// The name this process logs in with.
 pub fn own_node() -> String {
+    // An account's token is for one name.
+    if let Some(a) = account_info().filter(|a| check_node(&a.node).is_ok()) {
+        return a.node;
+    }
     let mut n = book().node;
     if VIEWER_ONLY.load(Relaxed) {
         n.truncate(29);
@@ -362,8 +530,17 @@ pub fn engine() -> Result<Arc<Engine>, String> {
         config["CACertFile"] = dir()?.join(ca).to_string_lossy().into_owned().into();
     }
     config["apps"] = json!([]);
+    if let Some(a) = config.as_object_mut() {
+        a.remove("account");
+    }
     let config = config.to_string();
     let mut e = ENGINE.lock().unwrap();
+    refused(&mut e);
+    if let Some((with, until)) = REFUSED.lock().unwrap().as_ref() {
+        if *with == config && Instant::now() < *until {
+            return Err(REFUSED_TEXT.into());
+        }
+    }
     if let Some((with, running)) = e.as_ref() {
         if *with == config && !running.status().2 {
             return Ok(running.clone());
@@ -382,9 +559,59 @@ pub fn engine() -> Result<Arc<Engine>, String> {
     Ok(new)
 }
 
+const REFUSED_TEXT: &str = "网关拒绝了本机的登录：账号可能已退出登录或被停用。请在「设置」的「远程连接」里重新登录";
+/// After the gateway turned an account's device away, it is not asked again for this long.
+const REFUSED_FOR: Duration = Duration::from_secs(60);
+static REFUSED: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+/// The gateway turned this device away: its sessions end, not only new ones. It was signed out
+/// elsewhere, or its account turned off, and none of the computers it is paired with are to be
+/// reached through it any more. Only for an account: a token somebody copied stays as it was.
+fn refused(e: &mut Option<(String, Arc<Engine>)>) {
+    let Some((config, running)) = e.as_ref() else { return };
+    if running.status().1.as_deref() != Some("gateway rejected login") || !login().is_some_and(|l| l["account"].is_object()) {
+        return;
+    }
+    crate::crumb("remote: the gateway turned this device away; its sessions end");
+    *REFUSED.lock().unwrap() = Some((config.clone(), Instant::now() + REFUSED_FOR));
+    let old = e.take();
+    // Not while the caller waits: the other ends are told first.
+    let _ = std::thread::Builder::new().name("remote-end".into()).spawn(move || {
+        end_sessions(ENDED_REFUSED);
+        drop(old);
+    });
+}
+
+const ENDED_REFUSED: &str = "那台电脑已不在账号里，连接已结束";
+const ENDED_SIGNED_OUT: &str = "那台电脑已退出登录，连接已结束";
+
+/// Every session of this process, so that they end with its login.
+static SESSIONS: Mutex<Vec<Session>> = Mutex::new(Vec::new());
+
+pub fn note_session(s: &Session) {
+    let mut l = SESSIONS.lock().unwrap();
+    l.retain(|s| !s.info().closed);
+    l.push(s.clone());
+}
+
+/// Ends them, and gives the other ends a moment to hear why: a session is between the two
+/// computers, and the engine going away alone would leave the other one waiting for a timeout.
+fn end_sessions(why: &str) {
+    let open: Vec<Session> = std::mem::take(&mut *SESSIONS.lock().unwrap()).into_iter().filter(|s| !s.info().closed).collect();
+    for s in &open {
+        s.close(CLOSE_OFF, why, Duration::from_millis(500));
+    }
+    if !open.is_empty() {
+        std::thread::sleep(Duration::from_millis(600));
+    }
+}
+
 /// Logs out: every session over the engine ends.
 pub fn stop() {
     let old = ENGINE.lock().unwrap().take();
+    if old.is_some() {
+        end_sessions(ENDED_SIGNED_OUT);
+    }
     drop(old);
 }
 
@@ -398,11 +625,14 @@ pub struct Status {
 }
 
 pub fn status() -> Status {
-    match ENGINE.lock().unwrap().as_ref() {
+    let mut e = ENGINE.lock().unwrap();
+    refused(&mut e);
+    match e.as_ref() {
         Some((_, e)) => {
             let (online, error, ended) = e.status();
             Status { running: !ended, online, error }
         }
+        None if REFUSED.lock().unwrap().is_some() && account_info().is_some() => Status { error: Some(REFUSED_TEXT.into()), ..Default::default() },
         None => Status::default(),
     }
 }
@@ -494,7 +724,9 @@ fn call(node: &str, expected: Option<&Key>, purpose: Purpose) -> Result<Session,
     check_node(node)?;
     let e = engine()?;
     e.online(LOGIN_WAIT)?;
-    e.connect(node, SERVICE, expected, &hello(purpose)).map_err(|c| explain(node, c, ""))
+    let s = e.connect(node, SERVICE, expected, &hello(purpose)).map_err(|c| explain(node, c, ""))?;
+    note_session(&s);
+    Ok(s)
 }
 
 /// Opens a session with a paired computer to control it: the session and its control stream.
@@ -626,6 +858,8 @@ pub fn answer_pairing(id: u64, allow: bool) {
 #[serde(default)]
 pub struct HostState {
     pub node: String,
+    /// Its device key, in hex: an app signs in for a system host with it.
+    pub key: String,
     pub login: Status,
     pub request: Option<PairRequest>,
     pub viewers: Vec<Paired>,
@@ -634,7 +868,8 @@ pub struct HostState {
 /// Of this process.
 pub fn host_state() -> HostState {
     let b = book();
-    HostState { node: b.node, login: status(), request: pair_request(), viewers: b.viewers }
+    let key = seed().ok().and_then(|s| account::Seed(s).key().ok()).map(|k| hex(&k)).unwrap_or_default();
+    HostState { node: b.node, key, login: status(), request: pair_request(), viewers: b.viewers }
 }
 
 /// A paired viewer may no longer control this computer: a session it has ends.
@@ -643,7 +878,7 @@ pub fn unpair_viewer(key: &str) -> Result<(), String> {
 }
 
 /// A device was turned down: not asked about again for this long.
-const REFUSED_FOR: Duration = Duration::from_secs(60);
+const TURNED_DOWN_FOR: Duration = Duration::from_secs(60);
 
 /// Shows a pairing session to the person here and does what they say. One at a time.
 pub fn host_pair(s: &Session, name: &str) -> Result<Paired, String> {
@@ -681,7 +916,7 @@ pub fn host_pair(s: &Session, name: &str) -> Result<Paired, String> {
         debug_assert!(d.request.as_ref().is_some_and(|r| r.id == id));
         (d.request, d.answer) = (None, None);
         if answer == Some(false) {
-            d.refused.push((key, Instant::now() + REFUSED_FOR));
+            d.refused.push((key, Instant::now() + TURNED_DOWN_FOR));
         }
     }
     match answer {
@@ -805,6 +1040,17 @@ mod tests {
         take("other.pem", false).unwrap();
         let got: Value = serde_json::from_slice(&std::fs::read(to.join("remote-login.json")).unwrap()).unwrap();
         assert_eq!(got, json!({ "network": { "ServerHost": "gw.test", "Token": "t" }, "CACertFile": "remote-ca.pem" }));
+
+        // The account comes along only to the system host, from the app beside it.
+        let account = json!({ "site": "https://s.test", "provider": "microsoft", "label": "Ada", "node": "Office-PC-1", "key": "ab" });
+        let v = json!({ "network": { "ServerHost": "gw.test", "Token": "t" }, "CACertFile": "remote-ca.pem", "account": account });
+        std::fs::write(&file, v.to_string()).unwrap();
+        take_login(&file, &to, false).unwrap();
+        let got: Value = serde_json::from_slice(&std::fs::read(to.join("remote-login.json")).unwrap()).unwrap();
+        assert!(got.get("account").is_none());
+        take_login(&file, &to, true).unwrap();
+        let got: Value = serde_json::from_slice(&std::fs::read(to.join("remote-login.json")).unwrap()).unwrap();
+        assert_eq!(got["account"], account);
         assert_eq!(std::fs::read_to_string(to.join("remote-ca.pem")).unwrap(), pem);
         assert!(take("secret", false).is_err());
 
@@ -816,6 +1062,14 @@ mod tests {
         std::fs::write(&file, "{}").unwrap();
         assert!(take_login(&file, &to, false).is_err());
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn an_app_beside_a_system_host_has_a_name_of_its_own() {
+        assert_eq!(viewer_node("Office-PC-1"), "Office-PC-1-v");
+        let long = "A".repeat(31);
+        assert_eq!(viewer_node(&long).len(), 31);
+        assert!(check_node(&viewer_node(&long)).is_ok());
     }
 
     #[test]

@@ -2,7 +2,13 @@
 //! size and rate it is asked for, and a viewer that checks every frame of it.
 //!
 //!   remote_node login DIR CLIENT_JSON NODE   the gateway login, and this end's name
-//!   remote_node host DIR                     prints CODE and allows whoever asks to be paired
+//!   remote_node signin DIR [HOST_DIR]        an account's: prints ADDRESS, then waits for the
+//!                                            browser. With HOST_DIR, that device's key signs in, as
+//!                                            the Windows system host's does for its app
+//!   remote_node signout DIR [HOST_DIR]
+//!   remote_node host DIR [APP_DIR]           prints CODE and allows whoever asks to be paired;
+//!                                            with APP_DIR it takes the login from there first, as
+//!                                            the Windows system host does
 //!   remote_node pair DIR NODE                reads the code from its input
 //!   remote_node view DIR NODE SECONDS [KBPS] one line a minute, then what it all came to
 //!   remote_node lan  DIR ADDR SECONDS [KBPS] the same over the local network
@@ -35,12 +41,46 @@ fn main() {
             remote::import_login(arg(2).as_ref()).unwrap();
             remote::update_book(|b| b.node = arg(3).into()).unwrap();
         }
-        "host" => host(&dir),
+        "signin" => {
+            let host = args.get(2).map(|h| host_key(h.as_ref()));
+            let open = |a: &str| {
+                println!("ADDRESS {a}");
+                Ok(())
+            };
+            let cancel = AtomicBool::new(false);
+            match remote::sign_in("microsoft", &open, None, &cancel, host.as_ref().map(|h| h as _)) {
+                Ok(a) => println!("SIGNED IN {} as {}", a.who(), a.node),
+                Err(e) => println!("NOT SIGNED IN {e}"),
+            }
+        }
+        "signout" => {
+            let host = args.get(2).map(|h| host_key(h.as_ref()));
+            match remote::sign_out(host.as_ref().map(|h| h as _)) {
+                Ok(()) => println!("SIGNED OUT"),
+                Err(e) => println!("NOT SIGNED OUT {e}"),
+            }
+        }
+        "host" => {
+            if let Some(app) = args.get(2) {
+                remote::follow(app.as_ref()).unwrap();
+            }
+            host(&dir)
+        }
         "pair" => pair(arg(2)),
         "view" => view(&format!("fastpeer:{}", arg(2)), &dir, number(3, 60), number(4, 80_000) as u32),
         "lan" => view(arg(2), &dir, number(3, 60), number(4, 80_000) as u32),
         a => panic!("what is {a}?"),
     }
+}
+
+/// The key of the device in `dir`, made if there is none (a file of 32 bytes, as on a Mac).
+fn host_key(dir: &std::path::Path) -> uulan_core::account::Seed {
+    let f = dir.join("remote-key");
+    if !f.exists() {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(&f, uulan_core::engine::new_seed().unwrap()).unwrap();
+    }
+    uulan_core::account::Seed(std::fs::read(f).unwrap().try_into().unwrap())
 }
 
 fn pair(node: &str) {

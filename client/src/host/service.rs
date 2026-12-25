@@ -918,6 +918,8 @@ pub fn run_system_host() -> Result<()> {
     };
     web(&cfg);
     let mut remote_error = String::new();
+    // What this host signed for the app (an account's sign-in): the message, and the answer.
+    let mut signed: Vec<(String, serde_json::Value, Instant)> = Vec::new();
     let mut signed_in = user_data_dir().is_some();
     // Someone already signed in when this host starts (the service restarted, an update): as if
     // they had just signed in.
@@ -989,12 +991,28 @@ pub fn run_system_host() -> Result<()> {
                                 log(format!("remote: {e}"));
                             }
                         }
+                        // Only messages of the login site: see account::signable.
+                        ["sign", message] => {
+                            let answer = match unhex(message) {
+                                Some(m) => match uulan_core::remote::sign_for_app(&m) {
+                                    Ok(sig) => serde_json::json!({ "signature": uulan_core::account::hex(&sig) }),
+                                    Err(e) => serde_json::json!({ "error": e }),
+                                },
+                                None => serde_json::json!({ "error": "不是十六进制" }),
+                            };
+                            signed.retain(|(m, ..)| m != message);
+                            signed.push((message.to_string(), answer, Instant::now()));
+                        }
                         _ => {}
                     }
                 }
             }
+            signed.retain(|(.., at)| at.elapsed() < Duration::from_secs(30));
+            signed.drain(..signed.len().saturating_sub(4));
+            let answers: Vec<_> = signed.iter().map(|(m, a, _)| serde_json::json!({ "message": m, "answer": a })).collect();
             let st = serde_json::json!({
                 "peer": *peer.lock().unwrap(),
+                "signed": answers,
                 "enabled": effective(&cfg),
                 "pid": std::process::id(),
                 "remote": uulan_core::remote::host_state(),
@@ -1031,6 +1049,44 @@ pub fn send_command(dir: &Path, line: &str) {
     let f = std::fs::OpenOptions::new().append(true).create(true).open(dir.join("service-cmd"));
     if let Err(e) = f.and_then(|mut f| writeln!(f, "{line}")) {
         log(format!("service-cmd: {e}"));
+    }
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 || s.len() > 4096 {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
+/// The system host's device key, signing for the app: an account signs in with it, so that the
+/// sessions from other devices come to the host, under this computer's name.
+pub struct HostSigner(pub PathBuf);
+
+impl uulan_core::account::Signer for HostSigner {
+    fn key(&self) -> Result<[u8; 32], String> {
+        read_remote(&self.0)
+            .and_then(|h| unhex(&h.key))
+            .and_then(|k| k.try_into().ok())
+            .ok_or_else(|| "联系不上 FastRemote 的后台服务，请确认它在运行".into())
+    }
+
+    fn sign(&self, message: &[u8]) -> Result<[u8; 64], String> {
+        uulan_core::account::signable(message)?;
+        let m = uulan_core::account::hex(message);
+        send_command(&self.0, &format!("sign {m}"));
+        // It looks once a second.
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(200));
+            let Some(v) = status_file(&self.0) else { continue };
+            let Some(a) = v["signed"].as_array().and_then(|l| l.iter().find(|a| a["message"] == m.as_str())) else { continue };
+            if let Some(e) = a["answer"]["error"].as_str() {
+                return Err(format!("后台服务没有签名：{e}"));
+            }
+            return a["answer"]["signature"].as_str().and_then(unhex).and_then(|s| s.try_into().ok()).ok_or_else(|| "后台服务的签名无效".into());
+        }
+        Err("后台服务没有回应，请确认它在运行".into())
     }
 }
 

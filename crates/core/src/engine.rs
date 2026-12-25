@@ -820,6 +820,10 @@ impl Read for Stream {
                 i if i.closed && i.close_code < 0 && i.close_code != ECLOSED => {
                     Err(io::Error::new(io::ErrorKind::NetworkUnreachable, i.close_reason))
                 }
+                // Ended with words for the person here (signed out, say).
+                i if i.closed && i.close_code == crate::remote::CLOSE_OFF && !i.close_reason.is_empty() => {
+                    Err(io::Error::other(i.close_reason))
+                }
                 _ => Ok(0),
             },
             Some(rc) => Err(self.error(rc)),

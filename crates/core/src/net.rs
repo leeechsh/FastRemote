@@ -1225,7 +1225,7 @@ fn begin(mut tcp: Stream, addr: SocketAddr, engine: Option<crate::engine::Sessio
                             }
                         }
                     }
-                    Err(e) => break crate::session::connection_broke(&e),
+                    Err(e) => break ended_why(&tcp, &e),
                 }
             };
             if stop.swap(true, Relaxed) {
@@ -1255,6 +1255,21 @@ fn begin(mut tcp: Stream, addr: SocketAddr, engine: Option<crate::engine::Sessio
     }
 
     Ok(Client { info, input, stats, audio, frames: frame_rx, frame_sink, events: ev_rx, closer })
+}
+
+/// Why the connection ended, for the person here. A session through FastPeer that the host ended
+/// with words (it was signed out, say): those, once they have come in, which may be a moment after
+/// the end of the stream.
+fn ended_why(stream: &Stream, e: &io::Error) -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(s) = stream.session() {
+        s.wait(0, Duration::from_millis(500));
+        let i = s.info();
+        if i.closed && i.close_code == crate::remote::CLOSE_OFF && !i.close_reason.is_empty() {
+            return i.close_reason;
+        }
+    }
+    crate::session::connection_broke(e)
 }
 
 /// A message in place of the HelloAck. Older Mac hosts (<= v0.4.0) started CursorMonitor before

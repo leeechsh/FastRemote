@@ -169,7 +169,7 @@ impl MainView {
                     cx.notify();
                 })
             }));
-            g = g.child(setting_row("还没有登录 FastPeer 网关", Some("先在「设置」的「远程连接」里选择登录配置。".into()), go, false, &theme));
+            g = g.child(setting_row("还没有登录", Some("先在「设置」的「远程连接」里用 Microsoft 账号登录。".into()), go, false, &theme));
         } else if r.book.allow && !host_on {
             g = g.child(line(note("先打开上面的「允许其他设备控制这台电脑」。", &theme).into_any_element()));
         } else if r.book.allow {
@@ -231,37 +231,59 @@ impl MainView {
         if !s.remote.available {
             return None;
         }
-        let (r, error) = (s.remote.clone(), s.remote_error.clone());
+        let (r, error, note, signing) = (s.remote.clone(), s.remote_error.clone(), s.remote_note.clone(), s.signing_in.is_some());
         let logged_in = r.gateway.is_some();
-        let desc = match (&r.gateway, error) {
-            (_, Some(e)) => e,
-            (Some(g), None) => format!("网关 {g}  ·  {}", login_text(&r.login).1),
-            (None, None) => "没有登录。选择 FastPeer 客户端的登录配置（client.json）；它会复制一份，只有当前用户能读".into(),
+        let (title, desc) = match (&r.account, &r.gateway, error) {
+            (_, _, Some(e)) => ("账号", e),
+            _ if signing => ("账号", note.unwrap_or_default()),
+            (Some(a), ..) => ("账号", format!("已登录 {}  ·  {}", a.who(), login_text(&r.login).1)),
+            (None, Some(g), None) => ("FastPeer 登录", format!("网关 {g}  ·  {}", login_text(&r.login).1)),
+            (None, None, None) => (
+                "账号",
+                note.unwrap_or_else(|| "没有登录。用 Microsoft 账号登录后，同一账号下的电脑可以互相远程控制。自建网关可以选择 FastPeer 的登录配置".into()),
+            ),
         };
-        let buttons = h_flex()
-            .gap_1()
-            .child(
-                Button::new("remote-login")
+        let sign_in = Button::new("remote-sign-in")
+            .primary()
+            .small()
+            .label("使用 Microsoft 登录")
+            .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.remote_sign_in(uulan_core::account::DEFAULT_PROVIDER, cx))));
+        let pick = Button::new("remote-login")
+            .ghost()
+            .small()
+            .label(if logged_in { "更换…" } else { "选择登录配置…" })
+            .on_click(cx.listener(|this, _, _, cx| this.pick_login(cx)));
+        let logout = Button::new("remote-logout")
+            .ghost()
+            .small()
+            .label("退出登录")
+            .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.remote_logout(cx))));
+        let buttons = h_flex().gap_1();
+        let buttons = if signing {
+            buttons.child(
+                Button::new("remote-sign-in-cancel")
                     .outline()
                     .small()
-                    .label(if logged_in { "更换…" } else { "选择登录配置…" })
-                    .on_click(cx.listener(|this, _, _, cx| this.pick_login(cx))),
+                    .label("取消")
+                    .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.cancel_sign_in(cx)))),
             )
-            .when(logged_in, |d| {
-                d.child(
-                    Button::new("remote-logout")
-                        .ghost()
-                        .small()
-                        .label("退出登录")
-                        .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.remote_logout(cx)))),
-                )
-            });
+        } else if r.account.is_some() {
+            buttons.child(logout)
+        } else if logged_in {
+            buttons.child(pick).child(logout)
+        } else {
+            buttons.child(sign_in).child(pick)
+        };
         let node = r.book.node.clone();
+        let fixed = r.account.is_some();
         let name_desc = match self.node_error {
             Some(why) => why,
+            None if fixed => "别的设备用「fastpeer:」加这个名字连接本机。名字由账号登记，同一账号里不会重名",
             None => "别的设备用「fastpeer:」加这个名字连接本机。同一网关里不能重名；改名后，配对过的设备要用新地址重新配对",
         };
-        let name_control: AnyElement = if self.editing_node {
+        let name_control: AnyElement = if fixed {
+            div().font_family(theme.mono_font_family.clone()).text_sm().child(node.clone()).into_any_element()
+        } else if self.editing_node {
             h_flex()
                 .gap_1()
                 .child(Input::new(&self.node_name).w(px(210.)))
@@ -289,7 +311,7 @@ impl MainView {
                 .child(section_with_hint("远程连接", "不在同一局域网时，经 FastPeer 网关连接（测试功能）", &theme))
                 .child(
                     group(&theme)
-                        .child(setting_row("FastPeer 登录", Some(desc.into()), buttons, true, &theme))
+                        .child(setting_row(title, Some(desc.into()), buttons, true, &theme))
                         .child(setting_row("本机的设备名", Some(name_desc.into()), name_control, false, &theme))
                         .children(rows),
                 )

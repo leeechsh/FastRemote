@@ -5,6 +5,8 @@
 // A browser has no sockets, files or threads: what needs them is there, but never used.
 #![cfg_attr(target_arch = "wasm32", allow(unused))]
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod account;
 pub mod audio;
 pub mod clip_watch;
 pub mod config;

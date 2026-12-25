@@ -91,6 +91,7 @@ fn listen(server: &Weak<Server>, stop: &AtomicBool, l: &Listener, current: impl 
     while !stop.load(Relaxed) {
         match l.next(LOOK) {
             Ok(Some(s)) => {
+                remote::note_session(&s);
                 let server = server.clone();
                 let _ = std::thread::Builder::new().name("host-session".into()).spawn(move || {
                     if let Some(server) = server.upgrade() {

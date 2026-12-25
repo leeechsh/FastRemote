@@ -40,6 +40,8 @@ const USAGE: &str = "\
 usage: FastRemote                      open the main window
        FastRemote --background         start in the tray / menu bar only
        FastRemote <host-ip> [options]  open it and connect right away
+       FastRemote --remote signin [microsoft|choose] [--code]   sign in with an account
+       FastRemote --remote signout     take this computer out of the account
        FastRemote --remote login CLIENT_JSON [NAME]   take the FastPeer gateway login from there
        FastRemote --remote pair NODE   pair with a computer, to control it as fastpeer:NODE
        FastRemote --remote list        this device, and those it is paired with

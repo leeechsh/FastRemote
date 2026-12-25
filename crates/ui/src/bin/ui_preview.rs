@@ -199,16 +199,21 @@ fn main() {
             login: online.clone(),
             request: Some(PairRequest { id: 1, node: "MacBook-Air-77f0".into(), name: "小林的 MacBook Air".into(), code: "482915".into() }),
             viewers: vec![device("b", "Studio-Mac-90ab", "studio-mac")],
+            ..Default::default()
         };
         let book = Book { node: "DESKTOP-PC-1a2b".into(), allow: true, hosts: vec![device("a", "Office-PC-3c4d", "")], viewers: Vec::new() };
-        let view = uulan_ui::RemoteView { available: true, gateway: Some("vpn.example.com".into()), book, login: Status::default(), host };
-        let states: [(Page, &str, bool, Option<PairStep>); 6] = [
-            (Page::Host, "request", true, None),
-            (Page::Host, "host-remote", false, None),
-            (Page::Settings, "settings-remote", false, None),
-            (Page::Devices, "pair-calling", false, Some(PairStep::Calling)),
-            (Page::Devices, "pair-code", false, Some(PairStep::TypeCode(1))),
-            (Page::Devices, "pair-waiting", false, Some(PairStep::Waiting)),
+        let view = uulan_ui::RemoteView { available: true, gateway: Some("vpn.example.com".into()), book, login: Status::default(), host, account: None };
+        // The login: 0 a FastPeer configuration, 1 none, 2 signing in, 3 an account.
+        let states: [(Page, &str, bool, Option<PairStep>, u8); 9] = [
+            (Page::Host, "request", true, None, 3),
+            (Page::Host, "host-remote", false, None, 3),
+            (Page::Settings, "settings-remote", false, None, 0),
+            (Page::Settings, "settings-signed-out", false, None, 1),
+            (Page::Settings, "settings-signing-in", false, None, 2),
+            (Page::Settings, "settings-account", false, None, 3),
+            (Page::Devices, "pair-calling", false, Some(PairStep::Calling), 3),
+            (Page::Devices, "pair-code", false, Some(PairStep::TypeCode(1)), 3),
+            (Page::Devices, "pair-waiting", false, Some(PairStep::Waiting), 3),
         ];
         let (tall, _) = cx
             .update(|cx| {
@@ -224,7 +229,7 @@ fn main() {
                 )
             })
             .expect("open window");
-        for (page, name, asked, step) in states {
+        for (page, name, asked, step, login) in states {
             cx.update(|cx| {
                 state.update(cx, |s, cx| {
                     s.page = page;
@@ -234,6 +239,26 @@ fn main() {
                         s.remote.host.request = None;
                     }
                     s.pairing = None;
+                    (s.signing_in, s.remote_note) = (None, None);
+                    match login {
+                        1 => s.remote.gateway = None,
+                        2 => {
+                            s.remote.gateway = None;
+                            s.signing_in = Some((0, Default::default()));
+                            s.remote_note = Some("已在浏览器中打开登录页面，完成后回到这里".into());
+                        }
+                        3 => {
+                            s.remote.gateway = Some("fastpeer.cslee.cc".into());
+                            s.remote.login = online.clone();
+                            s.remote.account = Some(uulan_core::remote::AccountInfo {
+                                provider: "microsoft".into(),
+                                label: "lin@example.com".into(),
+                                node: "DESKTOP-PC-1a2b".into(),
+                                ..Default::default()
+                            });
+                        }
+                        _ => {}
+                    }
                     if let Some(step) = step {
                         s.show_pairing("Office-PC-3c4d", step);
                     }
