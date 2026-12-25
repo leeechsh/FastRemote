@@ -5,17 +5,18 @@
 
 use crate::adapt::{Action, Adaptation, AdaptiveController, HostInterval, PaceController};
 use crate::hello::{self, Hello, HelloAck, HelloError};
+use crate::inject::InputQueue;
 use crate::platform::*;
 use crate::privacy::PrivacyCtl;
 use crate::regions::pace::Motion;
 use crate::server::{Server, Status};
-use crate::stream::{effective_kbps, hidden_kbps, Geometry, RegionRates};
+use crate::stream::{effective_kbps, hidden_kbps, sharp_pointer_scale, Geometry, RegionRates};
 use crate::telemetry::{TelemetryDelta, TelemetryInbox};
 use crate::telemetry_log::{self, TelemetryLog};
 use serde_json::json;
 use crate::udp::{Handlers, Udp};
 use crate::{log, reason};
-use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
@@ -74,27 +75,41 @@ enum Cmd {
 pub struct SessionLink {
     token: u32,
     tcp: Mutex<TcpStream>,
+    /// The viewer behind a tunnel (`Server::tunnel`): its address, and a socket on the way there.
+    behind: Option<(SocketAddr, UdpSocket)>,
     hello_sent: AtomicBool,
     stopped: AtomicBool,
     last_keyframe_us: AtomicU64,
     video: Mutex<Option<Arc<dyn Video>>>,
     cursor_scale: AtomicU32,
+    /// The viewer wants the pointer in full detail: the display's width in its pixels (else 0).
+    sharp_pointer: AtomicBool,
+    pointer_display_w: AtomicU32,
     secure_desktop: AtomicBool,
-    fail: Mutex<Option<String>>,
+    /// Why the session failed, and whether the viewer reconnects.
+    fail: Mutex<Option<(String, bool)>>,
     ctl: Mutex<Option<Sender<Cmd>>>,
     session: OnceLock<Weak<Session>>,
 }
 
 impl SessionLink {
-    pub(crate) fn new(tcp: TcpStream, token: u32) -> Arc<Self> {
+    pub(crate) fn new(tcp: TcpStream, token: u32, behind: Option<SocketAddr>) -> Arc<Self> {
         Arc::new(SessionLink {
             token,
             tcp: Mutex::new(tcp),
+            behind: behind.and_then(|to| {
+                let any: IpAddr = if to.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
+                let s = UdpSocket::bind((any, 0)).ok()?;
+                s.connect(to).ok()?;
+                Some((to, s))
+            }),
             hello_sent: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             last_keyframe_us: AtomicU64::new(0),
             video: Mutex::new(None),
             cursor_scale: AtomicU32::new(1f32.to_bits()),
+            sharp_pointer: AtomicBool::new(false),
+            pointer_display_w: AtomicU32::new(0),
             secure_desktop: AtomicBool::new(false),
             fail: Mutex::new(None),
             ctl: Mutex::new(None),
@@ -113,13 +128,25 @@ impl SessionLink {
 
     /// A message to the viewer on the control connection.
     pub fn send(&self, ty: u8, payload: &[u8]) -> bool {
+        let display_w = self.pointer_display_w.load(Relaxed);
         let mut s = self.tcp.lock().unwrap();
+        if ty == T_CURSOR_SHAPE && display_w != 0 {
+            return write_msg(&mut s, ty, &[payload, &display_w.to_le_bytes()].concat()).is_ok();
+        }
         write_msg(&mut s, ty, payload).is_ok()
     }
 
-    /// Stream pixels per display pixel (the pointer's size).
+    /// The pointer's pixels per display pixel: the stream's, or more for a viewer that asked.
     pub fn cursor_scale(&self) -> f32 {
         f32::from_bits(self.cursor_scale.load(Relaxed))
+    }
+
+    fn set_cursor_scale(&self, g: &Geometry) -> f32 {
+        let sharp = self.sharp_pointer.load(Relaxed);
+        let s = if sharp { sharp_pointer_scale(g.native.0) } else { g.cursor_scale() };
+        self.pointer_display_w.store(if sharp { (g.native.0 as f32 * s).round() as u32 } else { 0 }, Relaxed);
+        self.cursor_scale.store(s.to_bits(), Relaxed);
+        s
     }
 
     /// A keyframe for the viewer; at most one forced keyframe per 400 ms (they are large, and
@@ -162,7 +189,7 @@ impl SessionLink {
     /// `fail`; `retry`: whether the viewer should offer to reconnect (not when the person at the
     /// host stopped the sharing on purpose).
     pub fn fail_with(&self, why: String, for_viewer: String, retry: bool) {
-        *self.fail.lock().unwrap() = Some(why);
+        *self.fail.lock().unwrap() = Some((why, retry));
         if self.hello_sent.load(Relaxed) {
             let mut b = vec![if retry { HOST_ERROR_RETRY } else { 0 }];
             b.extend_from_slice(for_viewer.as_bytes());
@@ -186,21 +213,35 @@ impl SessionLink {
         self.request_keyframe();
     }
 
+    /// The displays may have changed (the capture was cut off, or is back): the engine looks at them
+    /// (`HostSession::look`) now rather than within a second.
+    pub fn displays_changed(&self) {
+        if let Some(p) = self.session.get().and_then(Weak::upgrade).as_ref().and_then(|s| s.privacy.get()) {
+            p.look_now();
+        }
+    }
+
     /// The encoder fell back to 4:2:0 (or got 4:4:4) mid-stream.
     pub fn chroma(&self, on: bool) {
         self.send(T_CHROMA, &[on as u8]);
     }
 
     /// The viewer's address.
-    pub fn peer(&self) -> Option<std::net::SocketAddr> {
-        self.tcp.lock().unwrap().peer_addr().ok()
+    pub fn peer(&self) -> Option<SocketAddr> {
+        match &self.behind {
+            Some((viewer, _)) => Some(*viewer),
+            None => self.tcp.lock().unwrap().peer_addr().ok(),
+        }
     }
 
-    /// The control connection's socket (for the platform to look at its interface).
+    /// A socket connected to the viewer, for the platform to look at its interface.
     #[cfg(unix)]
     pub fn raw_fd(&self) -> i32 {
         use std::os::fd::AsRawFd;
-        self.tcp.lock().unwrap().as_raw_fd()
+        match &self.behind {
+            Some((_, s)) => s.as_raw_fd(),
+            None => self.tcp.lock().unwrap().as_raw_fd(),
+        }
     }
 
     /// The session's file connection, waiting up to `timeout` for the viewer to open it.
@@ -240,7 +281,7 @@ pub struct Session {
     /// Files copied here, for the viewer to paste.
     shelf: Arc<Shelf>,
     file_clip_bidir: AtomicBool,
-    input: Mutex<Option<Arc<dyn Input>>>,
+    input: Mutex<Option<Arc<Watched>>>,
     clipboard: Mutex<Option<Arc<dyn Clipboard>>>,
     cursor: Mutex<Option<Box<dyn Cursor>>>,
     audio: Mutex<Option<Box<dyn Service>>>,
@@ -248,6 +289,55 @@ pub struct Session {
     inbox: Mutex<TelemetryInbox>,
     pub(crate) started: AtomicBool,
     pub(crate) stopped: AtomicBool,
+    stage: Mutex<Stage>,
+    /// It has let go of the displays: the next session can have them.
+    pub(crate) over: Arc<Over>,
+}
+
+/// Who lets go of what the platform opened for a session.
+enum Stage {
+    /// `Host::open` is still at it.
+    Opening,
+    /// Stopped meanwhile (true: its viewer is coming back): `run` does once that is done.
+    Overtaken(bool),
+    /// `Session::stop` does.
+    Open,
+}
+
+/// Something others wait for, but not forever.
+#[derive(Default)]
+pub(crate) struct Over(Mutex<OverState>, Condvar);
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum OverState {
+    #[default]
+    NotYet,
+    Yes,
+    /// Nobody waits for it any more.
+    GivenUp,
+}
+
+impl Over {
+    pub fn set(&self) {
+        let mut s = self.0.lock().unwrap();
+        if *s == OverState::NotYet {
+            *s = OverState::Yes;
+        }
+        self.1.notify_all();
+    }
+
+    /// False: it took too long.
+    pub fn wait(&self, timeout: Duration) -> bool {
+        let mut s = self.1.wait_timeout_while(self.0.lock().unwrap(), timeout, |s| *s == OverState::NotYet).unwrap().0;
+        if *s == OverState::NotYet {
+            *s = OverState::GivenUp;
+        }
+        *s == OverState::Yes
+    }
+
+    pub fn given_up(&self) -> bool {
+        *self.0.lock().unwrap() == OverState::GivenUp
+    }
 }
 
 /// Runs its function once both parties are done, on the thread of the second.
@@ -279,10 +369,6 @@ impl Session {
         self.link.token
     }
 
-    pub(crate) fn blocks_display_setup(&self, req: &DisplayRequest) -> bool {
-        self.privacy.get().is_some_and(|p| p.is_dark()) || self.platform.get().is_some_and(|p| p.blocks_display_setup(req))
-    }
-
     fn wait_file_link(&self, timeout: Duration) -> Option<FileLink> {
         let deadline = Instant::now() + timeout;
         let mut g = self.files.lock().unwrap();
@@ -306,7 +392,36 @@ impl Session {
         Arc::new(move |t| weak.upgrade().and_then(|s| s.wait_file_link(t)))
     }
 
-    pub fn stop(&self, why: &str, bye: u8) {
+    /// `Host::open` is done, and `stop` lets go of what it opened from now on. Some: the session was
+    /// stopped meanwhile (true: its viewer is coming back), so the caller does.
+    fn opened(&self) -> Option<bool> {
+        let mut stage = self.stage.lock().unwrap();
+        if let Stage::Overtaken(keep) = *stage {
+            return Some(keep);
+        }
+        *stage = Stage::Open;
+        None
+    }
+
+    /// The displays come back on if they were dark (熄屏) and the cover comes down, or (`keep`) the
+    /// server gets both for the next session; then `then`.
+    fn end_privacy(&self, wait: bool, keep: bool, then: impl FnOnce() + Send + 'static) {
+        let Some(p) = self.privacy.get() else { return then() };
+        let (server, over) = (self.server.upgrade(), self.over.clone());
+        p.end(
+            wait,
+            keep,
+            Box::new(move |left| {
+                if let (Some(left), Some(server)) = (left, server) {
+                    server.hold(left, &over);
+                }
+                then();
+            }),
+        );
+    }
+
+    /// `keep`: the viewer is coming back (or connected again already): its privacy screen stays.
+    pub fn stop(&self, why: &str, bye: u8, keep: bool) {
         if self.stopped.swap(true, Relaxed) {
             return;
         }
@@ -317,25 +432,31 @@ impl Session {
         self.files_cv.notify_all();
         self.shelf.clear();
         self.udp.end_session(self.link.token);
-        if let Some(i) = self.input.lock().unwrap().take() {
-            i.release_all();
+        let input = self.input.lock().unwrap().take();
+        if let Some(i) = input {
+            i.input.end();
         }
-        // The displays come back on here if they were dark (熄屏), and the cover comes down. If
-        // that is still going up on its thread and this thread may not wait for it (a Mac's main
-        // thread: the cover needs it), it comes down there after; the platform's session, which
-        // it needs till then, goes last either way.
-        let platform = self.platform.get().cloned();
-        let may_wait = platform.as_ref().is_none_or(|p| p.may_wait_here());
-        let let_go = Arc::new(AfterBoth::new(move || {
-            if let Some(p) = platform {
-                p.stop();
+        let open = {
+            let mut stage = self.stage.lock().unwrap();
+            let open = matches!(*stage, Stage::Open);
+            if !open {
+                *stage = Stage::Overtaken(keep);
             }
-        }));
-        let privacy_down = let_go.clone();
-        match self.privacy.get() {
-            Some(p) => p.end(may_wait, Box::new(move || privacy_down.done())),
-            None => privacy_down.done(),
-        }
+            open
+        };
+        // If the cover is still going up on its thread and this thread may not wait for it (a Mac's
+        // main thread: the cover needs it), it comes down there after; the platform's session,
+        // which it needs till then, goes last either way.
+        let let_go = self.platform.get().filter(|_| open).cloned().map(|platform| {
+            let (may_wait, over) = (platform.may_wait_here(), self.over.clone());
+            let let_go = Arc::new(AfterBoth::new(move || {
+                platform.stop();
+                over.set();
+            }));
+            let privacy_down = let_go.clone();
+            self.end_privacy(may_wait, keep, move || privacy_down.done());
+            let_go
+        });
         if let Some(f) = self.files.lock().unwrap().take() {
             f.close();
         }
@@ -351,7 +472,9 @@ impl Session {
         if let Some(v) = self.link.video.lock().unwrap().take() {
             v.stop();
         }
-        let_go.done();
+        if let Some(l) = let_go {
+            l.done();
+        }
         let started = self.started.load(Relaxed);
         if bye != 0 && started {
             self.link.send(T_BYE, &[bye]);
@@ -384,10 +507,6 @@ impl Session {
         }
         if let Some(v) = self.link.video.lock().unwrap().take() {
             v.stop();
-        }
-        // Nothing was asked of it yet (and the platform's session is stopped already).
-        if let Some(p) = self.privacy.get() {
-            p.end(true, Box::new(|| {}));
         }
         if let Some(tx) = self.link.ctl.lock().unwrap().take() {
             let _ = tx.send(Cmd::Stop);
@@ -596,7 +715,13 @@ pub(crate) fn run(server: Arc<Server>, stream: TcpStream) {
     let Ok(peer) = stream.peer_addr() else { return };
     let IpAddr::V4(ip) = peer.ip() else { return };
     let _ = stream.set_nodelay(true);
-    log(format!("TCP connection from {peer}"));
+    let behind = server.behind(peer);
+    // Whom it is for: in the log and to the person at the host.
+    let viewer = match behind {
+        Some(v) => format!("{}（网页）", v.ip()),
+        None => ip.to_string(),
+    };
+    log(format!("TCP connection from {peer}{}", behind.map(|v| format!(", a web page at {v}")).unwrap_or_default()));
     let Ok(mut rd) = stream.try_clone() else { return };
     let _ = rd.set_read_timeout(Some(Duration::from_secs(10)));
     let Ok((ty, body)) = read_msg(&mut rd) else { return };
@@ -624,7 +749,7 @@ pub(crate) fn run(server: Arc<Server>, stream: TcpStream) {
         }
     };
     if !server.password_matches(&hello.password) {
-        log(format!("wrong password from {ip}"));
+        log(format!("wrong password from {viewer}"));
         return refuse(&mut rd, 1, "");
     }
     // A viewer whose network died must not hold the send lock (and so the disconnect) for long.
@@ -632,15 +757,12 @@ pub(crate) fn run(server: Arc<Server>, stream: TcpStream) {
     let fps = hello.fps.clamp(10, server.opts.max_fps);
     let kbps = hello.kbps.clamp(2_000, server.opts.max_kbps);
     let req = DisplayRequest { display_id: hello.display_id, req: hello.req, fps, screen: hello.screen };
-    // If the outgoing session has its displays dark, or holds a virtual display of another
-    // size, end it first so this one sees the real displays or can make its own.
-    server.release_before_display_setup(&req);
 
     let mut granted = hello::grant(hello.flags, host.files().is_some());
     let telemetry = granted & F_TELEMETRY != 0;
     let cursor_in_video = granted & F_CURSOR_IN_VIDEO != 0;
     let token = random_token();
-    let link = SessionLink::new(stream, token);
+    let link = SessionLink::new(stream, token, behind);
     let session = Arc::new(Session {
         link: link.clone(),
         ip,
@@ -660,29 +782,36 @@ pub(crate) fn run(server: Arc<Server>, stream: TcpStream) {
         inbox: Mutex::new(TelemetryInbox::default()),
         started: AtomicBool::new(false),
         stopped: AtomicBool::new(false),
+        stage: Mutex::new(Stage::Opening),
+        over: Arc::default(),
     });
     let _ = link.session.set(Arc::downgrade(&session));
-    server.activate(&session);
+    // The old session ends first: this one may need the displays it has (dark, or a virtual one).
+    let (kept, on) = server.take_over(&session, hello.resume_privacy()).map_or((None, None), |l| (Some(l.kept), Some(l.on)));
 
-    let end = |session: &Arc<Session>, why: &str| {
-        session.stop(why, 0);
+    let end = |session: &Arc<Session>, why: &str, keep: bool| {
+        session.stop(why, 0, keep);
         server.finished(session);
     };
-    let platform: Arc<dyn HostSession> = match host.open(&req, link.clone()) {
+    let platform: Arc<dyn HostSession> = match host.open(&req, link.clone(), kept) {
         Ok(p) => Arc::from(p),
         Err(r) => {
             log(format!("failed to start: {}", r.why));
+            session.over.set();
             refuse(&mut rd, r.status, &r.why);
-            return end(&session, "start failed");
+            return end(&session, "start failed", false);
         }
     };
+    let _ = session.privacy.set(PrivacyCtl::new(platform.privacy(), on, &link));
     let _ = session.platform.set(platform.clone());
-    if session.stopped.load(Relaxed) {
+    if let Some(keep) = session.opened() {
+        session.end_privacy(true, keep, || {});
         platform.stop();
+        session.over.set();
         return refuse(&mut rd, 3, &reason::replaced(who));
     }
     let motion = Arc::new(Motion::default());
-    let input = platform.input().map(|i| Arc::new(Watched { input: i, motion: motion.clone() }) as Arc<dyn Input>);
+    let input = platform.input().map(|i| Arc::new(Watched { input: InputQueue::new(i), motion: motion.clone() }));
     *session.input.lock().unwrap() = input.clone();
     {
         let (i1, i2) = (input.clone(), input.clone());
@@ -744,13 +873,13 @@ pub(crate) fn run(server: Arc<Server>, stream: TcpStream) {
             } else {
                 refuse(&mut rd, 3, &host.explain(&e, "开始推流时"));
             }
-            return end(&session, "start failed");
+            return end(&session, "start failed", false);
         }
     };
     if session.stopped.load(Relaxed) {
         video.stop();
         refuse(&mut rd, 3, &reason::replaced(who));
-        return end(&session, "replaced while starting");
+        return end(&session, "replaced while starting", false);
     }
     *link.video.lock().unwrap() = Some(video.clone());
     let info = video.info();
@@ -773,9 +902,11 @@ pub(crate) fn run(server: Arc<Server>, stream: TcpStream) {
         os: host.os(),
         caps: host.caps(),
         stream: hello.stream.map(|_| if info.regions { stream } else { 0 }),
+        device_id: uulan_core::device::id().to_string(),
     };
     let geometry = Geometry::new(info.native, info.base, info.size, hello.viewport);
-    link.cursor_scale.store(geometry.cursor_scale().to_bits(), Relaxed);
+    link.sharp_pointer.store(hello.stream.unwrap_or(0) & uulan_core::regions::CAP_SHARP_POINTER != 0, Relaxed);
+    let pointer_scale = link.set_cursor_scale(&geometry);
     link.send(T_HELLO_ACK, &ack.encode());
     if telemetry {
         link.send(T_STREAM_TARGETS, &hello::stream_targets(REASON_INIT, ctrl.fps(), ctrl.kbps(), ctrl.revision()));
@@ -783,7 +914,7 @@ pub(crate) fn run(server: Arc<Server>, stream: TcpStream) {
     link.hello_sent.store(true, Relaxed);
     session.started.store(true, Relaxed);
     let status = Status {
-        peer: ip.to_string(),
+        peer: viewer.clone(),
         size: info.size,
         fps: ctrl.fps(),
         kbps: ctrl.kbps(),
@@ -792,7 +923,7 @@ pub(crate) fn run(server: Arc<Server>, stream: TcpStream) {
         audio: granted & F_AUDIO != 0,
     };
     log(format!(
-        "session started for {ip}: {display_name} {}x{}@{} {} kbps (cap {fps} fps, {kbps} kbps) {} via {} on {} audio={} clipboard={} file_clip={} bidir={} cursor_in_video={cursor_in_video} telemetry={telemetry}",
+        "session started for {viewer}: {display_name} {}x{}@{} {} kbps (cap {fps} fps, {kbps} kbps) {} via {} on {} audio={} clipboard={} file_clip={} bidir={} cursor_in_video={cursor_in_video} telemetry={telemetry}",
         info.size.0,
         info.size.1,
         ctrl.fps(),
@@ -810,7 +941,7 @@ pub(crate) fn run(server: Arc<Server>, stream: TcpStream) {
         t.event(
             "session_start",
             json!({
-                "peer": ip.to_string(),
+                "peer": viewer,
                 "display": display_name,
                 "width": info.size.0,
                 "height": info.size.1,
@@ -827,10 +958,12 @@ pub(crate) fn run(server: Arc<Server>, stream: TcpStream) {
     }
 
     // Messages the adapters send (pointer shapes, clipboard) only after HelloAck is on the wire.
-    let _ = session.privacy.set(PrivacyCtl::new(platform.privacy(), &link));
+    if let Some(p) = session.privacy.get() {
+        p.begin(Some(platform.clone()));
+    }
     if !cursor_in_video {
         if let Some(c) = platform.start_cursor() {
-            c.set_scale(geometry.cursor_scale());
+            c.set_scale(pointer_scale);
             *session.cursor.lock().unwrap() = Some(c);
         }
     }
@@ -865,11 +998,21 @@ pub(crate) fn run(server: Arc<Server>, stream: TcpStream) {
         session.stop_late();
     }
 
-    while let Ok((ty, body)) = read_msg(&mut rd) {
-        session.dispatch(ty, &body);
-    }
-    let why = link.fail.lock().unwrap().take().unwrap_or_else(|| "connection closed".into());
-    end(&session, &why);
+    let (why, keep) = loop {
+        match read_msg(&mut rd) {
+            Ok((T_BYE, body)) if body.first() == Some(&BYE_COMING_BACK) => break ("the viewer is connecting again".into(), true),
+            Ok((ty, body)) => session.dispatch(ty, &body),
+            Err(e) => break link.fail.lock().unwrap().take().unwrap_or_else(|| ("connection closed".into(), network_gone(&e))),
+        }
+    };
+    end(&session, &why, keep);
+}
+
+/// The network broke (the viewer tries to come back), rather than that the viewer closed the
+/// connection: a reset is that as well, with something still on the way to it.
+fn network_gone(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(e.kind(), TimedOut | HostUnreachable | NetworkUnreachable | NetworkDown | ConnectionAborted)
 }
 
 /// The 5 s log line's sums.
@@ -1005,8 +1148,7 @@ impl Control {
     }
 
     fn cursor_scale(&self) {
-        let s = self.geometry.cursor_scale();
-        self.link().cursor_scale.store(s.to_bits(), Relaxed);
+        let s = self.link().set_cursor_scale(&self.geometry);
         if let Some(c) = self.session.cursor.lock().unwrap().as_ref() {
             c.set_scale(s);
         }
@@ -1381,11 +1523,11 @@ fn files_connect(server: &Server, stream: TcpStream, ip: Ipv4Addr, body: &[u8]) 
 
 /// The platform's input, watched on the way for drags and scrolls ([`Motion`]).
 struct Watched {
-    input: Arc<dyn Input>,
+    input: InputQueue,
     motion: Arc<Motion>,
 }
 
-impl Input for Watched {
+impl Watched {
     fn key(&self, scancode: u16, down: bool, repeat: bool) {
         self.input.key(scancode, down, repeat);
     }

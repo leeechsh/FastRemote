@@ -18,7 +18,7 @@ use uulan_ui::{HostBackend, Permission, Platform};
 use serde_json::{json, Value};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::Ordering::Relaxed;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
@@ -34,6 +34,7 @@ swift! {
     fn ls_init(selftest: bool);
     fn ls_selftest(seconds: i32) -> i32;
     fn ls_host_probe();
+    fn ls_run_main_loop();
     fn ls_computer_name() -> *mut c_char;
     fn ls_interface_kinds() -> *mut c_char;
     fn ls_hevc_decode_supported() -> bool;
@@ -46,6 +47,7 @@ swift! {
     fn ls_open_permission_settings(kind: i32);
     fn ls_viewer_open(json: *const c_char, cb: EventCb, ctx: *mut c_void) -> u64;
     fn ls_viewer_close(id: u64);
+    fn ls_viewer_active() -> u64;
     fn ls_viewer_command(id: u64, cmd: *const c_char);
     fn ls_viewer_set_ui(id: u64, ui_json: *const c_char);
     fn ls_viewer_reconnect(id: u64, params_json: *const c_char);
@@ -76,6 +78,7 @@ pub fn init(selftest: bool) {
     uulan_core::set_log_hook(|s| eprintln!("{s}"));
     // Staged for copy-paste by sessions that did not end cleanly.
     files::clean_stage(&files::stage_root(&std::env::temp_dir()));
+    files::clean_clip_images();
     let kinds = take(unsafe { ls_interface_kinds() }).unwrap_or_default();
     uulan_core::discovery::set_interface_kinds(
         kinds
@@ -155,15 +158,14 @@ fn reveal(path: &std::path::Path) {
     let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(path).spawn();
 }
 
-extern "C" {
-    fn CFRunLoopRun();
-}
-
 /// `uulan --host`: the host without the main window, until the process is killed.
-pub fn run_host_cli(port: u16, password: &str) -> anyhow::Result<()> {
+pub fn run_host_cli(port: u16, password: &str, web: bool) -> anyhow::Result<()> {
     MacHost.start(port, password, Box::new(|peer| eprintln!("host: {}", peer.as_deref().unwrap_or("no session"))))?;
     eprintln!("FastRemote host listening on TCP {port}");
-    unsafe { CFRunLoopRun() };
+    if let Some(p) = host::set_web(web)? {
+        eprintln!("web viewer: https://<this computer's address>:{p}/");
+    }
+    unsafe { ls_run_main_loop() };
     Ok(())
 }
 
@@ -200,6 +202,14 @@ impl HostBackend for MacHost {
         host::set_password(password);
     }
 
+    fn set_web(&self, on: bool) -> Result<Option<u16>, String> {
+        host::set_web(on).map_err(|e| format!("{e:#}"))
+    }
+
+    fn has_web(&self) -> bool {
+        uulan_web::available()
+    }
+
     fn permissions(&self) -> Vec<Permission> {
         let p = unsafe { ls_permissions() };
         vec![
@@ -231,13 +241,10 @@ impl HostBackend for MacHost {
 
 // ---- viewer ----
 
-/// The open viewer window, for the 远程 menu (0: none).
-static ACTIVE_VIEWER: AtomicU64 = AtomicU64::new(0);
-/// Event channel of the active Mac session so macOS app-menu commands go through the same
-/// authoritative `session_ui` state machine as the in-session toolbar/menus.
-/// Tagged with the session's serial so a session that ends doesn't clear a newer one's channel.
-static ACTIVE_SESSION_TX: Mutex<Option<(u64, mpsc::Sender<Value>)>> = Mutex::new(None);
-static SESSION_SERIAL: AtomicU64 = AtomicU64::new(1);
+/// Event channels of the running sessions by viewer id, oldest first, so macOS app-menu commands
+/// go through the same authoritative `session_ui` state machine as the in-session toolbar/menus,
+/// of the session in front.
+static SESSION_TXS: Mutex<Vec<(u64, mpsc::Sender<Value>)>> = Mutex::new(Vec::new());
 
 fn dispatch_app_command(cmd: &str) {
     let mapped = match cmd {
@@ -251,16 +258,24 @@ fn dispatch_app_command(cmd: &str) {
         "refresh" => Some(Cmd::Refresh),
         _ => None,
     };
+    // The viewer window in front (the key one, else the main one, else frontmost); while none is
+    // open yet, the newest session (still connecting).
+    let id = unsafe { ls_viewer_active() };
     if let Some(c) = mapped {
-        if let Some((_, tx)) = ACTIVE_SESSION_TX.lock().unwrap().as_ref() {
+        let txs = SESSION_TXS.lock().unwrap();
+        let target = if id != 0 {
+            txs.iter().find(|(v, _)| *v == id)
+        } else {
+            txs.last()
+        };
+        if let Some((_, tx)) = target {
             if tx.send(json!({ "event": "cmd", "id": c.id() })).is_ok() {
                 return;
             }
         }
     }
-    let id = ACTIVE_VIEWER.load(Relaxed);
     if id != 0 {
-        let c = cstr(cmd);
+        let c = cstr(if cmd == "disconnect" { "close" } else { cmd });
         unsafe { ls_viewer_command(id, c.as_ptr()) };
     }
 }
@@ -369,10 +384,15 @@ fn viewer_params_json(req: &SessionRequest, game: bool, window_place: Option<&Va
     obj.to_string()
 }
 
-fn save_settings(settings: &Settings) {
-    let mut cfg = Config::load();
-    cfg.settings = settings.clone();
-    cfg.save();
+/// Saves what a session changed in the settings since `before` (its last save), leaving what the
+/// main window and other sessions changed meanwhile.
+fn save_settings(before: &mut Settings, now: &Settings, ctl: &SessionCtl) {
+    if serde_json::to_value(&*before).ok() == serde_json::to_value(now).ok() {
+        return;
+    }
+    Config::update(|cfg| cfg.settings.apply_changes(before, now));
+    ctl.notify_settings_saved(before, now);
+    *before = now.clone();
 }
 
 enum FileJob {
@@ -402,10 +422,12 @@ fn privacy_cmd(mode: u8, screen: Option<crate::session::Screen>) -> String {
 
 struct MacSession {
     id: u64,
+    /// The settings as this session last saved them (`save_settings`).
+    saved_settings: Settings,
     /// Back to this session's own event loop (file connection results and events).
     tx: mpsc::Sender<Value>,
-    /// The host's privacy screen (re-applied after an in-place reconnect). The answers' notes and
-    /// the fallback for older hosts come from mobile-ffi's own copy.
+    /// The host's privacy screen. The answers' notes, the fallback for older hosts and what an in-place
+    /// reconnect goes on with come from mobile-ffi's own copy.
     privacy: crate::session::Privacy,
     /// Where and with which token the file connection goes (from "connected" / "reconnected").
     file_target: Option<(SocketAddr, u32)>,
@@ -458,6 +480,7 @@ impl MacSession {
         let good = req.clone();
         Self {
             id,
+            saved_settings: req.settings.clone(),
             tx,
             privacy: Default::default(),
             file_target: None,
@@ -582,16 +605,13 @@ impl MacSession {
         if self.file_clip_bidir {
             self.ensure_file_link();
         }
-        if let Some(mode) = self.privacy.reapply() {
-            self.viewer_cmd(&privacy_cmd(mode, self.privacy.screen)); // the host turned it off with the old session
-        }
-
         self.req.display_id = display_id;
         if let Some(d) = displays.iter().find(|d| d.id == display_id) {
             self.req.native = Some((d.width as u32, d.height as u32));
         }
 
         end.host_name = Some(host_name.clone());
+        end.host_id = Some(v["host_id"].as_str().unwrap_or("").to_string());
         end.host_os = Some(host_os);
         end.display_id = display_id;
         end.displays = displays.clone();
@@ -628,11 +648,10 @@ impl MacSession {
 
         let was_reconnecting = std::mem::replace(&mut self.reconnecting, false);
         let was_game = std::mem::replace(&mut self.game_reconnect, false);
-        save_settings(&self.req.settings);
+        save_settings(&mut self.saved_settings, &self.req.settings, ctl);
         self.push_ui();
 
         if !reconnected {
-            ACTIVE_VIEWER.store(self.id, Relaxed);
             ctl.connected.store(true, Relaxed);
             ctl.notify();
         } else {
@@ -675,7 +694,7 @@ impl MacSession {
             self.toast("新设置无法生效，已恢复原设置");
             return;
         }
-        save_settings(&self.req.settings);
+        save_settings(&mut self.saved_settings, &self.req.settings, ctl);
         self.push_ui();
         if restored {
             self.toast("新设置无法生效，已恢复原设置");
@@ -684,7 +703,7 @@ impl MacSession {
         }
     }
 
-    fn on_cmd(&mut self, cmd: Cmd) {
+    fn on_cmd(&mut self, cmd: Cmd, ctl: &SessionCtl) {
         let before = params_key(&self.req.params(self.game));
         if let Some(need_reconnect) = session_ui::apply(cmd, &mut self.req.settings, self.game) {
             match cmd {
@@ -701,7 +720,7 @@ impl MacSession {
                 }
                 _ => {}
             }
-            save_settings(&self.req.settings);
+            save_settings(&mut self.saved_settings, &self.req.settings, ctl);
             self.push_ui();
             if need_reconnect && params_key(&self.req.params(self.game)) != before {
                 self.start_reconnect(false);
@@ -1014,17 +1033,18 @@ fn run_session(mut req: SessionRequest, ctl: SessionCtl) -> SessionEnd {
         settings: req.settings.clone(),
         display_id: req.display_id,
         host_name: None,
+        host_id: None,
         displays: Vec::new(),
         host_os: None,
         error: None,
     };
     let (tx, rx) = mpsc::channel::<Value>();
-    let serial = SESSION_SERIAL.fetch_add(1, Relaxed);
-    *ACTIVE_SESSION_TX.lock().unwrap() = Some((serial, tx.clone()));
     let own_tx = tx.clone();
+    let menu_tx = tx.clone();
     let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
     let json = cstr(&params);
     let id = unsafe { ls_viewer_open(json.as_ptr(), viewer_event, ctx) };
+    SESSION_TXS.lock().unwrap().push((id, menu_tx));
     let mut sess = MacSession::new(id, req, own_tx);
     *ctl.status.lock().unwrap() = format!("正在连接 {}…", sess.req.addr);
     let mut last_privacy_rev = ctl.privacy_image_rev.load(Relaxed);
@@ -1058,7 +1078,7 @@ fn run_session(mut req: SessionRequest, ctl: SessionCtl) -> SessionEnd {
             }
             Ok(v) if v["event"] == "cmd" => {
                 if let Some(cmd) = v["id"].as_u64().and_then(|n| Cmd::from_id(n as u32)) {
-                    sess.on_cmd(cmd);
+                    sess.on_cmd(cmd, &ctl);
                 }
             }
             Ok(v) if v["event"] == "privacy" => {
@@ -1113,7 +1133,7 @@ fn run_session(mut req: SessionRequest, ctl: SessionCtl) -> SessionEnd {
             Ok(v) if v["event"] == "edge_pos" => {
                 if let Some(pos) = v["pos"].as_f64() {
                     sess.req.settings.edge_pos = (pos as f32).clamp(0.0, 1.0);
-                    save_settings(&sess.req.settings);
+                    save_settings(&mut sess.saved_settings, &sess.req.settings, &ctl);
                 }
             }
             Ok(v) if v["event"] == "window_state" => {
@@ -1122,7 +1142,7 @@ fn run_session(mut req: SessionRequest, ctl: SessionCtl) -> SessionEnd {
                     if sess.fullscreen != fs {
                         sess.fullscreen = fs;
                         sess.req.settings.fullscreen = fs;
-                        save_settings(&sess.req.settings);
+                        save_settings(&mut sess.saved_settings, &sess.req.settings, &ctl);
                         changed = true;
                     }
                 }
@@ -1185,13 +1205,7 @@ fn run_session(mut req: SessionRequest, ctl: SessionCtl) -> SessionEnd {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    {
-        let mut active = ACTIVE_SESSION_TX.lock().unwrap();
-        if active.as_ref().is_some_and(|(s, _)| *s == serial) {
-            *active = None;
-        }
-    }
-    let _ = ACTIVE_VIEWER.compare_exchange(id, 0, Relaxed, Relaxed);
+    SESSION_TXS.lock().unwrap().retain(|(v, _)| *v != id);
     uulan_mobile::set_viewer_link(id, None);
     if let Some((_, l)) = sess.files.take() {
         l.close();

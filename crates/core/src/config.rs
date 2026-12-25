@@ -1,5 +1,6 @@
 //! Persistent settings, quality presets and remembered devices.
 
+use crate::discovery::Found;
 use crate::net::Params;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -157,7 +158,7 @@ impl CodecPref {
 pub const FPS_CHOICES: [u16; 5] = [30, 60, 90, 120, 144];
 
 /// This viewer composes region updates (client/src/win/regions.rs, ViewerRegions.swift).
-pub const COMPOSES_REGIONS: bool = cfg!(any(windows, target_os = "macos"));
+pub const COMPOSES_REGIONS: bool = cfg!(any(windows, target_os = "macos", target_arch = "wasm32"));
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -214,6 +215,31 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// What a session changed (from `before`, its settings when it started, to `after`) applied
+    /// to these: with several sessions open, one that ends keeps what the others and the main
+    /// window changed meanwhile. Window places are kept per host.
+    pub fn apply_changes(&mut self, before: &Settings, after: &Settings) {
+        use serde_json::{to_value, Value};
+        let (Ok(Value::Object(b)), Ok(Value::Object(a)), Ok(Value::Object(mut mine))) =
+            (to_value(before), to_value(after), to_value(&*self))
+        else {
+            return;
+        };
+        for (k, v) in a {
+            if k != "window_places" && b.get(&k) != Some(&v) {
+                mine.insert(k, v);
+            }
+        }
+        let places = std::mem::take(&mut self.window_places);
+        if let Ok(s) = serde_json::from_value::<Settings>(Value::Object(mine)) {
+            *self = s;
+        }
+        self.window_places = places;
+        for p in after.window_places.iter().rev().filter(|p| !before.window_places.contains(p)) {
+            crate::placement::remember(&mut self.window_places, p.clone());
+        }
+    }
+
     pub fn bitrate_kbps(&self, size: (u32, u32)) -> u32 {
         if self.quality == Quality::Custom {
             return self.custom_mbps.clamp(2, 400) * 1000;
@@ -294,6 +320,8 @@ impl Settings {
             viewport: None,
             screen: None,
             regions: self.composes_regions(),
+            sharp_pointer: false,
+            resume_privacy: false,
         }
     }
 }
@@ -301,6 +329,7 @@ impl Settings {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SavedHost {
+    /// Where it was last seen: follows the device when its router gives it another address.
     pub addr: String,
     pub port: u16,
     pub name: String,
@@ -309,6 +338,9 @@ pub struct SavedHost {
     pub last_used: u64,
     /// OS_MAC / OS_WINDOWS as last reported by the host; None if never seen.
     pub os: Option<u8>,
+    /// The host's device id (`device::id()`): what the device is known by. "": saved before
+    /// hosts had one, or from a host older than it.
+    pub id: String,
 }
 
 /// This computer as a host ("允许被控").
@@ -318,11 +350,13 @@ pub struct HostConfig {
     pub enabled: bool,
     pub password: String,
     pub port: u16,
+    /// "允许网页控制": a browser can be the viewer too (crates/web).
+    pub web: bool,
 }
 
 impl Default for HostConfig {
     fn default() -> Self {
-        HostConfig { enabled: false, password: String::new(), port: crate::proto::DEFAULT_PORT }
+        HostConfig { enabled: false, password: String::new(), port: crate::proto::DEFAULT_PORT, web: false }
     }
 }
 
@@ -441,13 +475,28 @@ pub fn privacy_image_path() -> Option<PathBuf> {
     Some(data_dir()?.join(PRIVACY_IMAGE))
 }
 
+/// A browser has no data folder: the page keeps the picture and hands it over.
+#[cfg(target_arch = "wasm32")]
+static PRIVACY_PICTURE: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
 pub fn has_privacy_image() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return PRIVACY_PICTURE.lock().unwrap().is_some();
+    #[cfg(not(target_arch = "wasm32"))]
     privacy_image_path().is_some_and(|p| p.is_file())
 }
 
 /// Reads the viewer's privacy-screen picture bytes (None if unset, unreadable, oversized, or
 /// unsupported).
 pub fn privacy_image_bytes() -> Option<Vec<u8>> {
+    #[cfg(target_arch = "wasm32")]
+    return PRIVACY_PICTURE.lock().unwrap().clone();
+    #[cfg(not(target_arch = "wasm32"))]
+    read_privacy_image()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_privacy_image() -> Option<Vec<u8>> {
     let p = privacy_image_path()?;
     let meta = std::fs::metadata(&p).ok()?;
     if meta.len() == 0 || meta.len() > PRIVACY_IMAGE_MAX {
@@ -478,6 +527,25 @@ fn write_atomic(dst: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Saves `bytes` as the viewer's privacy-screen picture (or removes it when None).
 pub fn set_privacy_image_bytes(bytes: Option<&[u8]>) -> Result<(), String> {
+    if let Some(bytes) = bytes {
+        if bytes.len() as u64 > PRIVACY_IMAGE_MAX {
+            return Err("图片太大了（超过 64 MB）".into());
+        }
+        if picture_kind(bytes).is_none() {
+            return Err("这不是能用的图片：请选 PNG、JPEG、BMP、GIF 或 TIFF".into());
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        *PRIVACY_PICTURE.lock().unwrap() = bytes.map(<[u8]>::to_vec);
+        Ok(())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    save_privacy_image(bytes)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_privacy_image(bytes: Option<&[u8]>) -> Result<(), String> {
     let dst = privacy_image_path().ok_or("找不到 FastRemote 的数据文件夹")?;
     let Some(bytes) = bytes else {
         return match std::fs::remove_file(&dst) {
@@ -485,12 +553,6 @@ pub fn set_privacy_image_bytes(bytes: Option<&[u8]>) -> Result<(), String> {
             _ => Ok(()),
         };
     };
-    if bytes.len() as u64 > PRIVACY_IMAGE_MAX {
-        return Err("图片太大了（超过 64 MB）".into());
-    }
-    if picture_kind(bytes).is_none() {
-        return Err("这不是能用的图片：请选 PNG、JPEG、BMP、GIF 或 TIFF".into());
-    }
     write_atomic(&dst, bytes).map_err(|e| format!("存不了图片到 {}：{e}", dst.display()))
 }
 
@@ -579,6 +641,8 @@ pub fn new_password() -> String {
     format!("{:06}", h.finish() % 1_000_000)
 }
 
+static CONFIG_LOCK: Mutex<()> = Mutex::new(());
+
 impl Config {
     /// Whether a config file was ever saved here (false on a fresh install: time to migrate).
     pub fn exists() -> bool {
@@ -586,6 +650,10 @@ impl Config {
     }
 
     pub fn load() -> Config {
+        Self::load_unlocked()
+    }
+
+    fn load_unlocked() -> Config {
         import_from_uulan();
         path()
             .and_then(|p| std::fs::read(p).ok())
@@ -594,6 +662,11 @@ impl Config {
     }
 
     pub fn save(&self) {
+        let _g = CONFIG_LOCK.lock().unwrap();
+        self.save_unlocked();
+    }
+
+    fn save_unlocked(&self) {
         if let Some(p) = path() {
             if let Ok(b) = serde_json::to_vec_pretty(self) {
                 // Write-then-rename: a crash mid-write must not wipe saved hosts and passwords.
@@ -602,18 +675,114 @@ impl Config {
         }
     }
 
+    /// Loads `config.json`, applies `f`, and writes it back under a process-wide lock so
+    /// concurrent session threads don't lose each other's updates.
+    pub fn update(f: impl FnOnce(&mut Config)) {
+        let _g = CONFIG_LOCK.lock().unwrap();
+        let mut cfg = Self::load_unlocked();
+        f(&mut cfg);
+        cfg.save_unlocked();
+    }
+
     pub fn host(&self, addr: &str, port: u16) -> Option<&SavedHost> {
         self.hosts.iter().find(|h| h.addr == addr && h.port == port)
     }
 
-    pub fn remember(&mut self, h: SavedHost) {
-        self.hosts.retain(|x| !(x.addr == h.addr && x.port == h.port));
+    /// Which saved device a discovered host is (an index into `hosts`): the one with its device
+    /// id; else the one at its address that isn't known as another device; else one saved before
+    /// hosts had ids, with its name, whose address nobody answers on any more, when no other
+    /// device found here has that name (`found`: everything discovered with it).
+    pub fn saved_for(&self, f: &Found, found: &[Found]) -> Option<usize> {
+        if !f.id.is_empty() {
+            if let Some(i) = self.hosts.iter().position(|h| h.id == f.id && h.port == f.port) {
+                return Some(i);
+            }
+        }
+        let addr = f.addr.to_string();
+        let here = |h: &SavedHost| h.addr == addr && h.port == f.port && (h.id.is_empty() || f.id.is_empty() || h.id == f.id);
+        if let Some(i) = self.hosts.iter().position(here) {
+            return Some(i);
+        }
+        if f.name.is_empty() {
+            return None;
+        }
+        // Several devices of that name here ("Mac mini"): can't tell which one was saved.
+        let mut named = found.iter().filter(|x| x.name == f.name && x.port == f.port);
+        if named.any(|x| if f.id.is_empty() || x.id.is_empty() { x.addr != f.addr } else { x.id != f.id }) {
+            return None;
+        }
+        self.hosts.iter().position(|h| {
+            h.id.is_empty()
+                && h.name == f.name
+                && h.port == f.port
+                && h.os.is_none_or(|os| os == f.os)
+                && !found.iter().any(|x| x.addr.to_string() == h.addr && x.port == h.port)
+        })
+    }
+
+    /// Saved devices follow what discovery found: to the new address a device answers on (when
+    /// it no longer answers on the saved one), and an entry at a device's address learns its id.
+    /// True when anything changed (to be saved).
+    pub fn follow(&mut self, found: &[Found]) -> bool {
+        let mut changed = false;
+        for f in found.iter().filter(|f| !f.id.is_empty()) {
+            let addr = f.addr.to_string();
+            if let Some(i) = self.hosts.iter().position(|h| h.id == f.id && h.port == f.port) {
+                let old = self.hosts[i].addr.clone();
+                let still_there = found.iter().any(|x| x.id == f.id && x.port == f.port && x.addr.to_string() == old);
+                if !still_there && old != addr {
+                    self.move_places((&old, f.port), (&addr, f.port));
+                    self.hosts[i].addr = addr;
+                    changed = true;
+                }
+            } else if let Some(h) = self
+                .hosts
+                .iter_mut()
+                .find(|h| h.id.is_empty() && h.addr == addr && h.port == f.port && (h.name.is_empty() || h.name == f.name))
+            {
+                h.id = f.id.clone();
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Keeps `h` as the newest saved device, in place of what was saved for it before: the same
+    /// device id, an entry at its address that isn't known as another device, and `replaces`
+    /// (the entry its password came from, at an older address; unless known as another device).
+    pub fn remember(&mut self, h: SavedHost, replaces: Option<(&str, u16)>) {
+        let same = |x: &SavedHost| {
+            let unknown = x.id.is_empty() || h.id.is_empty() || x.id == h.id;
+            (!h.id.is_empty() && x.id == h.id && x.port == h.port)
+                || (x.addr == h.addr && x.port == h.port && unknown)
+                || (replaces == Some((x.addr.as_str(), x.port)) && (x.id.is_empty() || x.id == h.id))
+        };
+        let moved: Vec<String> = self.hosts.iter().filter(|x| same(x) && x.port == h.port && x.addr != h.addr).map(|x| x.addr.clone()).collect();
+        for old in moved {
+            self.move_places((&old, h.port), (&h.addr, h.port));
+        }
+        self.hosts.retain(|x| !same(x));
         self.hosts.insert(0, h);
         self.hosts.truncate(20);
+    }
+
+    /// A device's remembered session window places go with it to its new address.
+    fn move_places(&mut self, from: (&str, u16), to: (&str, u16)) {
+        let (from, to) = (crate::placement::host_key(from.0, from.1), crate::placement::host_key(to.0, to.1));
+        let places = &mut self.settings.window_places;
+        if places.iter().any(|p| p.host == to) {
+            return;
+        }
+        for p in places.iter_mut().filter(|p| p.host == from) {
+            p.host = to.clone();
+        }
     }
 }
 
 pub fn unix_now() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    return crate::wasm::unix_ms() / 1000;
+    #[cfg(not(target_arch = "wasm32"))]
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
@@ -659,6 +828,133 @@ mod tests {
         assert_eq!(check_password(&"x".repeat(33)), Err("密码最多 32 个字符"));
         assert!(check_password("ab\tcd").is_err());
         assert!(check_password(&new_password()).is_ok());
+    }
+
+    fn found(addr: &str, name: &str, id: &str) -> Found {
+        Found {
+            addr: addr.parse().unwrap(),
+            port: 47800,
+            version: crate::proto::VERSION,
+            name: name.into(),
+            displays: Vec::new(),
+            via: "",
+            mac_via: "",
+            os: crate::proto::OS_MAC,
+            id: id.into(),
+        }
+    }
+
+    fn saved(addr: &str, name: &str, id: &str, password: &str) -> SavedHost {
+        SavedHost { addr: addr.into(), port: 47800, name: name.into(), password: password.into(), os: Some(0), id: id.into(), ..Default::default() }
+    }
+
+    fn place(host: &str) -> crate::placement::WindowPlace {
+        crate::placement::WindowPlace { host: host.into(), monitor: "m".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_device_saved_before_ids_is_found_at_its_new_address() {
+        // Saved by an older version at the address DHCP has since given away.
+        let mut cfg = Config { hosts: vec![saved("10.0.0.16", "Mac mini", "", "123456")], ..Default::default() };
+        cfg.settings.window_places = vec![place("10.0.0.16:47800")];
+        let now = vec![found("10.0.0.3", "Mac mini", "ab")];
+        assert_eq!(cfg.saved_for(&now[0], &now), Some(0));
+        // Nothing to learn from discovery alone: it may still be another Mac of that name.
+        assert!(!cfg.follow(&now));
+        // Connected with the password saved for it: one entry, at the new address, with its id.
+        let h = SavedHost { addr: "10.0.0.3".into(), id: "ab".into(), ..cfg.hosts[0].clone() };
+        cfg.remember(h, Some(("10.0.0.16", 47800)));
+        assert_eq!(cfg.hosts.len(), 1);
+        assert_eq!((cfg.hosts[0].addr.as_str(), cfg.hosts[0].id.as_str(), cfg.hosts[0].password.as_str()), ("10.0.0.3", "ab", "123456"));
+        assert_eq!(cfg.settings.window_places[0].host, "10.0.0.3:47800");
+        // Not when two devices here have that name.
+        let mut cfg = Config { hosts: vec![saved("10.0.0.16", "Mac mini", "", "123456")], ..Default::default() };
+        let two = vec![found("10.0.0.3", "Mac mini", "ab"), found("10.0.0.4", "Mac mini", "cd")];
+        assert_eq!(cfg.saved_for(&two[0], &two), None);
+        // Nor while its own address still answers.
+        cfg.hosts.push(saved("10.0.0.5", "Mac mini", "", ""));
+        let both = vec![found("10.0.0.3", "Mac mini", "ab"), found("10.0.0.16", "Mac mini", "")];
+        assert_eq!(cfg.saved_for(&both[1], &both), Some(0));
+        assert_eq!(cfg.saved_for(&both[0], &both), None);
+    }
+
+    #[test]
+    fn a_saved_device_follows_its_new_address() {
+        let mut cfg = Config { hosts: vec![saved("10.0.0.16", "Mac mini", "ab", "123456")], ..Default::default() };
+        cfg.settings.window_places = vec![place("10.0.0.16:47800")];
+        let now = vec![found("10.0.0.3", "Mac mini", "ab")];
+        assert_eq!(cfg.saved_for(&now[0], &now), Some(0));
+        assert!(cfg.follow(&now));
+        assert_eq!(cfg.hosts[0].addr, "10.0.0.3");
+        assert_eq!(cfg.settings.window_places[0].host, "10.0.0.3:47800");
+        assert!(!cfg.follow(&now));
+        // Answering on two networks: it stays where it was saved.
+        let two = vec![found("192.168.1.22", "Mac mini", "ab"), found("10.0.0.3", "Mac mini", "ab")];
+        assert!(!cfg.follow(&two));
+        assert_eq!(cfg.hosts[0].addr, "10.0.0.3");
+        // An entry at a device's address learns its id.
+        let mut cfg = Config { hosts: vec![saved("10.0.0.3", "Mac mini", "", "123456")], ..Default::default() };
+        assert!(cfg.follow(&now));
+        assert_eq!(cfg.hosts[0].id, "ab");
+    }
+
+    #[test]
+    fn another_device_at_a_saved_address_is_not_the_saved_one() {
+        // DHCP gave the Mac's old address to the PC.
+        let mut cfg = Config { hosts: vec![saved("10.0.0.3", "Mac mini", "ab", "123456")], ..Default::default() };
+        let now = vec![found("10.0.0.3", "ZR-ROG", "cd")];
+        assert_eq!(cfg.saved_for(&now[0], &now), None);
+        assert!(!cfg.follow(&now));
+        cfg.remember(saved("10.0.0.3", "ZR-ROG", "cd", "pc"), None);
+        assert_eq!(cfg.hosts.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["cd", "ab"]);
+        // A host older than ids is still known by its address.
+        let old = vec![found("10.0.0.9", "Old", "")];
+        cfg.hosts.push(saved("10.0.0.9", "Old", "", "x"));
+        assert_eq!(cfg.saved_for(&old[0], &old), Some(2));
+        cfg.remember(saved("10.0.0.9", "Old", "", "y"), None);
+        assert_eq!((cfg.hosts.len(), cfg.hosts[0].password.as_str()), (3, "y"));
+    }
+
+    #[test]
+    fn a_session_that_ends_keeps_what_others_changed() {
+        use crate::placement::WindowPlace;
+        let place = |host: &str, left: i32| WindowPlace { host: host.into(), rect: crate::placement::Rect::new(left, 0, 800, 600), ..Default::default() };
+        let mut now = Settings { window_places: vec![place("b:47800", 0)], ..Settings::default() };
+        let before = Settings::default();
+        // Meanwhile the main window turned audio off and another session went to 60 fps.
+        now.audio = false;
+        now.fps = 60;
+        // This session turned on the stats and the toolbar off, and remembers its window.
+        let after = Settings { show_stats: !before.show_stats, show_toolbar: false, window_places: vec![place("a:47800", 10)], ..before.clone() };
+        now.apply_changes(&before, &after);
+        assert!(!now.audio && now.fps == 60);
+        assert_eq!((now.show_stats, now.show_toolbar), (!before.show_stats, false));
+        assert_eq!(now.window_places.iter().map(|p| p.host.as_str()).collect::<Vec<_>>(), ["a:47800", "b:47800"]);
+        // Nothing changed: nothing applied.
+        let same = now.clone();
+        now.apply_changes(&before, &before);
+        assert_eq!(serde_json::to_value(&now).unwrap(), serde_json::to_value(&same).unwrap());
+    }
+
+    #[test]
+    fn saved_mid_session_changes_do_not_revert_newer_changes_on_close() {
+        let initial = Settings { fps: 60, audio: true, ..Settings::default() };
+        let mut disk = initial.clone();
+        // Session A and B both start from initial settings.
+        let mut a_base = initial.clone();
+        let mut b_base = initial.clone();
+        // Session A changes fps to 120 and saves it right away (advancing a_base).
+        let a_now = Settings { fps: 120, ..a_base.clone() };
+        disk.apply_changes(&a_base, &a_now);
+        a_base.apply_changes(&a_base.clone(), &a_now);
+        // Session B later changes fps to 30 and saves it right away (advancing b_base).
+        let b_now = Settings { fps: 30, ..b_base.clone() };
+        disk.apply_changes(&b_base, &b_now);
+        b_base.apply_changes(&b_base.clone(), &b_now);
+        // B closes first, then A closes: A must not revert fps from 30 back to 120.
+        disk.apply_changes(&b_base, &b_now);
+        disk.apply_changes(&a_base, &a_now);
+        assert_eq!(disk.fps, 30);
     }
 
     #[test]

@@ -17,6 +17,7 @@ mod input;
 mod mouse;
 pub(crate) use input::self_elevated;
 mod nvenc;
+mod places;
 mod platform;
 mod qsv;
 mod qsv_sys;
@@ -38,11 +39,13 @@ pub struct HostOptions {
     pub password: String,
     pub max_fps: u32,
     pub max_kbps: u32,
+    /// `run`: with the web viewer's page.
+    pub web: bool,
 }
 
 impl Default for HostOptions {
     fn default() -> Self {
-        HostOptions { port: DEFAULT_PORT, password: String::new(), max_fps: 240, max_kbps: 400_000 }
+        HostOptions { port: DEFAULT_PORT, password: String::new(), max_fps: 240, max_kbps: 400_000, web: false }
     }
 }
 
@@ -94,6 +97,7 @@ fn open_log_named(name: &str) {
 /// The host: the shared engine (crates/host-core) on this PC's adapters (platform.rs).
 pub struct Server {
     core: Arc<uulan_host_core::Server>,
+    web: uulan_web::Switch,
 }
 
 /// The current session in a line for the UI: "{ip} · {w}×{h} · {display}".
@@ -112,8 +116,17 @@ impl Server {
         self.core.set_on_status(move |s| (f.lock().unwrap())(s.as_ref().map(status_text)));
     }
 
+    /// Off: the web viewer's page too (`set_web` again once it is on).
     pub fn set_enabled(&self, on: bool) {
+        if !on {
+            self.web.off();
+        }
         self.core.set_enabled(on);
+    }
+
+    /// The web viewer's page: its port. `dir`: where its certificate is kept.
+    pub fn set_web(&self, on: bool, dir: &std::path::Path) -> Result<Option<u16>> {
+        self.web.set(&self.core, on, dir)
     }
 
     /// Takes new connections or not (refused ones are told `why_off`); the current session, if
@@ -385,6 +398,7 @@ pub fn start(opts: HostOptions) -> Result<Arc<Server>> {
     privacy::show_pointer();
     // Staged by a session that did not end cleanly.
     crate::files::clean_stage(&user_stage());
+    crate::files::clean_clip_images();
     uulan_host_core::set_log(|line| log(line));
     let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into());
     let core = uulan_host_core::Server::start(
@@ -399,7 +413,7 @@ pub fn start(opts: HostOptions) -> Result<Arc<Server>> {
             ..Default::default()
         },
     )?;
-    let server = Arc::new(Server { core });
+    let server = Arc::new(Server { core, web: Default::default() });
     let ds = displays::all();
     log(format!(
         "displays: {}",
@@ -410,7 +424,12 @@ pub fn start(opts: HostOptions) -> Result<Arc<Server>> {
 
 /// Command-line host: runs until the process is killed.
 pub fn run(opts: HostOptions) -> Result<()> {
-    let _server = start(opts)?;
+    let web = opts.web;
+    let server = start(opts)?;
+    let dir = crate::config::data_dir().unwrap_or_else(std::env::temp_dir);
+    if let Some(p) = server.set_web(web, &dir)? {
+        eprintln!("web viewer: https://<this computer's address>:{p}/");
+    }
     loop {
         std::thread::park();
     }
@@ -615,6 +634,10 @@ pub fn system_report() -> String {
     }
     for d in all {
         s += &format!("  {} \"{}\" {}×{}{} 在 {}\n", d.id, d.name, d.width(), d.height(), if d.main { " 主屏" } else { "" }, d.adapter);
+    }
+    s += "\nWindows 认出的显示器：\n";
+    for d in displays::describe() {
+        s += &format!("  {d}\n");
     }
     s += "\n硬件视频编码器：\n";
     let encoders = encoder::describe();

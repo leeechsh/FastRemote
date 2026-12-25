@@ -108,6 +108,16 @@ pub trait HostBackend: Send + Sync {
     fn disconnect(&self);
     /// Takes effect for the next connection.
     fn set_password(&self, password: &str);
+    /// 允许网页控制: whether a browser can control this computer too. Takes effect while the host is
+    /// started; to be said after each `start`. The page's port while it is on. Err: what to tell
+    /// the user.
+    fn set_web(&self, _on: bool) -> Result<Option<u16>, String> {
+        Ok(None)
+    }
+    /// Whether this build has it.
+    fn has_web(&self) -> bool {
+        false
+    }
     /// Permissions the host needs and whether they are granted (empty: none needed).
     fn permissions(&self) -> Vec<Permission> {
         Vec::new()
@@ -207,3 +217,25 @@ pub fn run(platform: Platform, mut launch: Launch) {
 struct StateGlobal(Entity<AppState>);
 
 impl Global for StateGlobal {}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppAssets, AssetSource as _};
+
+    /// An icon that isn't in `AppAssets` is drawn as nothing: a button nobody sees.
+    #[test]
+    fn every_icon_the_ui_uses_is_embedded() {
+        let names = include_str!("view.rs").split("IconName::").skip(1).filter_map(|s| s.split(|c: char| !c.is_alphanumeric()).next());
+        for name in names {
+            let mut path = String::from("icons/");
+            for (i, c) in name.chars().enumerate() {
+                if c.is_uppercase() && i > 0 {
+                    path.push('-');
+                }
+                path.push(c.to_ascii_lowercase());
+            }
+            path.push_str(".svg");
+            assert!(AppAssets.load(&path).is_ok_and(|icon| icon.is_some()), "IconName::{name} ({path}) is not embedded");
+        }
+    }
+}

@@ -66,8 +66,9 @@ usage: FastRemote                      open the main window
   --seconds N         with --headless: exit after N seconds
   --discover          list FastRemote hosts on the LAN and exit
 
-       FastRemote --host --password PW [--port N]
+       FastRemote --host --password PW [--port N] [--web]
                       share this computer's screen without the main window
+                      (--web: also to browsers, at https://ADDRESS:PORT+3/)
        FastRemote --install-service | --uninstall-service [--quiet]
                       (Windows, as administrator) the system service that lets the viewer
                       see and use the lock screen, the sign-in screen and UAC prompts
@@ -122,7 +123,8 @@ fn parse_args(args: Vec<String>) -> Result<Option<Cli>> {
                     println!("no FastRemote hosts found");
                 }
                 for f in found {
-                    println!("{}:{}  {}  (v{})", f.addr, f.port, f.name, f.version);
+                    let id = if f.id.is_empty() { "no device id" } else { f.id.as_str() };
+                    println!("{}:{}  {}  (v{}, {id})", f.addr, f.port, f.name, f.version);
                     for d in f.displays {
                         println!("    display {}  {}×{}{}  {}", d.id, d.width, d.height, if d.main { " main" } else { "" }, d.name);
                     }
@@ -331,6 +333,8 @@ fn main() {
         if !win::instance::claim(&launch_args) {
             return;
         }
+        #[cfg(windows)]
+        uulan_core::files::clean_clip_images();
         let background = !args.is_empty();
         uulan_ui::run(platform(), uulan_ui::Launch { background, on_ready: on_ready(), ..Default::default() });
         return;
@@ -353,6 +357,8 @@ fn main() {
     if !win::instance::claim(&launch_args) {
         return;
     }
+    #[cfg(windows)]
+    uulan_core::files::clean_clip_images();
     uulan_ui::run(platform(), uulan_ui::Launch { connect: Some(cli.req), on_ready: on_ready(), ..Default::default() });
 }
 
@@ -458,20 +464,21 @@ fn service_command(args: &[String]) -> Option<Result<()>> {
 /// Command-line host on macOS: the same Swift host as the app's (with file transfer), no window.
 #[cfg(target_os = "macos")]
 fn run_host(args: &[String]) -> Result<()> {
-    let (mut port, mut password) = (proto::DEFAULT_PORT, String::new());
+    let (mut port, mut password, mut web) = (proto::DEFAULT_PORT, String::new(), false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = |name: &str| it.next().cloned().with_context(|| format!("{name} needs a value"));
         match a.as_str() {
             "--port" => port = val("--port")?.parse()?,
             "--password" => password = val("--password")?,
+            "--web" => web = true,
             x => bail!("unknown host option {x}\n\n{USAGE}"),
         }
     }
     if password.is_empty() {
         bail!("--host needs --password");
     }
-    mac::run_host_cli(port, &password)
+    mac::run_host_cli(port, &password, web)
 }
 
 #[cfg(windows)]
@@ -483,6 +490,7 @@ fn run_host(args: &[String]) -> Result<()> {
         match a.as_str() {
             "--port" => o.port = val("--port")?.parse()?,
             "--password" => o.password = val("--password")?,
+            "--web" => o.web = true,
             "--max-fps" => o.max_fps = val("--max-fps")?.parse()?,
             "--debug" => std::env::set_var("UULAN_ENC_DEBUG", "1"),
             x => bail!("unknown host option {x}\n\n{USAGE}"),
@@ -523,7 +531,8 @@ fn run_cli(cli: Cli) -> Result<()> {
             i.audio,
             i.clipboard
         );
-        return headless::run(client, &headless::HeadlessOptions { dump: cli.dump, seconds: cli.seconds });
+        let again = |resume_privacy| net::connect(&r.addr, r.port, &net::Params { resume_privacy, ..p.clone() });
+        return headless::run(client, &headless::HeadlessOptions { dump: cli.dump, seconds: cli.seconds }, again);
     }
     let _ = SessionCtl::default();
     bail!("the viewer window opens from the main window; use --headless here");

@@ -182,6 +182,18 @@ public func ls_permissions() -> UInt32 {
     (HostPermissions.screenRecording ? 1 : 0) | (HostPermissions.accessibility ? 2 : 0)
 }
 
+/// `uulan --host`: the main thread waits here until the process ends. In an NSApplication, like the
+/// app's: without one, changes of the displays don't reach this process (macOS 27: it goes on seeing
+/// the arrangement it knew, and the privacy screen's windows don't follow).
+@_cdecl("ls_run_main_loop")
+public func ls_run_main_loop() {
+    // (Over SSH with nobody signed in there is no window server, which AppKit insists on.)
+    guard CGSessionCopyCurrentDictionary() != nil else { return CFRunLoopRun() }
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    app.run()
+}
+
 @_cdecl("ls_request_permissions")
 public func ls_request_permissions() { onMain { HostPermissions.request() } }
 
@@ -308,6 +320,7 @@ private func infoEventPayload(_ event: String, _ i: ViewerInfo) -> [String: Any]
     [
         "event": event,
         "host_name": i.hostName,
+        "host_id": i.hostId,
         "host_os": Int(i.hostOS),
         "caps": Int(i.caps),
         "display_id": Int(i.displayId),
@@ -329,7 +342,13 @@ private func infoEventPayload(_ event: String, _ i: ViewerInfo) -> [String: Any]
 private func resolveViewer(_ id: UInt64) -> ViewerController? {
     if id != 0 { return viewerSlots[id]?.controller }
     let all = viewerSlots.values.compactMap { $0.controller }
-    return all.first { $0.window.isKeyWindow } ?? all.first { $0.window.isMainWindow } ?? all.first
+    if let v = all.first(where: { $0.window.isKeyWindow }) ?? all.first(where: { $0.window.isMainWindow }) {
+        return v
+    }
+    if let w = NSApp.orderedWindows.first(where: { win in all.contains { $0.window === win } }) {
+        return all.first { $0.window === w }
+    }
+    return all.first
 }
 
 /// Connects (in the background) and opens a viewer window. Params JSON: host, port, password,
@@ -527,6 +546,14 @@ public func ls_viewer_close(_ id: UInt64) {
         guard let slot = viewerSlots[id] else { return }
         if let c = slot.controller { c.close() } else { slot.cancelled = true }
     }
+}
+
+/// The viewer window the app menu's 远程 commands act on: the key one, else the main one, else
+/// the frontmost (0: none open). Any thread.
+@_cdecl("ls_viewer_active")
+public func ls_viewer_active() -> UInt64 {
+    let read = { resolveViewer(0)?.viewerId ?? 0 }
+    return Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
 }
 
 /// Sends a viewer command for the given id, or for the frontmost viewer when id is 0.

@@ -199,8 +199,8 @@ impl Privacy {
         (self.asked, "正在切换到超级屏（要几秒）…")
     }
 
-    /// The mode to ask for again after an in-place reconnect (the host turns it off at every
-    /// session end), if any.
+    /// The mode to ask for again after an in-place reconnect, if any. (A host that leaves it on
+    /// meanwhile, `net::Params::resume_privacy`, changes nothing then.)
     pub fn reapply(&self) -> Option<u8> {
         use crate::proto::*;
         match self.state {
@@ -299,6 +299,8 @@ pub struct SessionEnd {
     pub display_id: u32,
     /// Host name reported by the host, if we got that far.
     pub host_name: Option<String>,
+    /// The host's device id (HelloAck; "" from a host older than it), if we got that far.
+    pub host_id: Option<String>,
     /// Display list reported by the host.
     pub displays: Vec<crate::proto::DisplayInfo>,
     /// OS_MAC / OS_WINDOWS reported by the host.
@@ -321,12 +323,21 @@ pub struct SessionCtl {
     pub status: Arc<Mutex<String>>,
     /// Wakes the launcher's UI.
     pub notify: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Called when a session writes settings mid-session (`before`, `after`) so the launcher keeps
+    /// its in-memory config and that session's diff baseline in sync.
+    pub settings_saved: Option<Arc<dyn Fn(&Settings, &Settings) + Send + Sync>>,
 }
 
 impl SessionCtl {
     pub fn notify(&self) {
         if let Some(n) = &self.notify {
             n();
+        }
+    }
+
+    pub fn notify_settings_saved(&self, before: &Settings, after: &Settings) {
+        if let Some(f) = &self.settings_saved {
+            f(before, after);
         }
     }
 }
@@ -493,6 +504,8 @@ mod tests {
             viewport: None,
             screen: None,
             regions: false,
+            sharp_pointer: false,
+            resume_privacy: false,
         };
         let e = connect("127.0.0.1", port, &p).err().expect("connect should fail");
         host.join().unwrap();
