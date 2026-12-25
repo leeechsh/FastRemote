@@ -18,6 +18,7 @@ mod host_backend;
 mod mac;
 #[cfg(any(windows, test))]
 mod pixels;
+mod remote_cli;
 #[cfg(windows)]
 mod setup;
 #[cfg(windows)]
@@ -39,6 +40,9 @@ const USAGE: &str = "\
 usage: FastRemote                      open the main window
        FastRemote --background         start in the tray / menu bar only
        FastRemote <host-ip> [options]  open it and connect right away
+       FastRemote --remote login CLIENT_JSON [NAME]   take the FastPeer gateway login from there
+       FastRemote --remote pair NODE   pair with a computer, to control it as fastpeer:NODE
+       FastRemote --remote list        this device, and those it is paired with
 
   --port N            control port on the host (default 47800; UDP uses N+1)
   --password PW       host password (default: the one saved by the launcher)
@@ -255,6 +259,9 @@ fn main() {
     if args.first().is_some_and(|a| a == "--host-probe") {
         return mac::host_probe();
     }
+    // Before `init`, which sends the output of an app without a terminal to the host's log.
+    #[cfg(not(windows))]
+    remote_command(&args);
     #[cfg(target_os = "macos")]
     mac::init(selftest);
     #[cfg(target_os = "macos")]
@@ -314,6 +321,9 @@ fn main() {
         }
         return;
     }
+    uulan_core::remote::set_device_name(&device_name());
+    #[cfg(windows)]
+    remote_command(&args);
     #[cfg(any(windows, target_os = "macos"))]
     if args.first().is_some_and(|a| a == "--host") {
         if let Err(e) = run_host(&args[1..]) {
@@ -393,6 +403,27 @@ fn platform() -> uulan_ui::Platform {
     mac::platform()
 }
 
+/// `--remote …`: does it and exits. Anything else: returns.
+fn remote_command(args: &[String]) {
+    if args.first().is_none_or(|a| a != "--remote") {
+        return;
+    }
+    uulan_core::remote::set_device_name(&device_name());
+    let done = remote_cli::run(&args[1..]);
+    if let Err(e) = &done {
+        eprintln!("error: {e}");
+    }
+    std::process::exit(done.is_err() as i32);
+}
+
+/// This computer's name, for people.
+fn device_name() -> String {
+    #[cfg(target_os = "macos")]
+    return mac::device_name();
+    #[cfg(not(target_os = "macos"))]
+    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into())
+}
+
 /// What the shared UI needs from this platform.
 #[cfg(not(target_os = "macos"))]
 fn platform() -> uulan_ui::Platform {
@@ -401,7 +432,7 @@ fn platform() -> uulan_ui::Platform {
     #[cfg(not(windows))]
     let host: Option<Arc<dyn uulan_ui::HostBackend>> = None;
     uulan_ui::Platform {
-        device_name: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into()),
+        device_name: device_name(),
         os: if cfg!(windows) { proto::OS_WINDOWS } else { proto::OS_MAC },
         hevc_available: Arc::new(hevc_available),
         run_session: Arc::new(run_session),
@@ -464,7 +495,7 @@ fn service_command(args: &[String]) -> Option<Result<()>> {
 /// Command-line host on macOS: the same Swift host as the app's (with file transfer), no window.
 #[cfg(target_os = "macos")]
 fn run_host(args: &[String]) -> Result<()> {
-    let (mut port, mut password, mut web) = (proto::DEFAULT_PORT, String::new(), false);
+    let (mut port, mut password, mut web, mut remote) = (proto::DEFAULT_PORT, String::new(), false, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = |name: &str| it.next().cloned().with_context(|| format!("{name} needs a value"));
@@ -472,13 +503,14 @@ fn run_host(args: &[String]) -> Result<()> {
             "--port" => port = val("--port")?.parse()?,
             "--password" => password = val("--password")?,
             "--web" => web = true,
+            "--remote" => remote = true,
             x => bail!("unknown host option {x}\n\n{USAGE}"),
         }
     }
     if password.is_empty() {
         bail!("--host needs --password");
     }
-    mac::run_host_cli(port, &password, web)
+    mac::run_host_cli(port, &password, web, remote)
 }
 
 #[cfg(windows)]
@@ -491,6 +523,7 @@ fn run_host(args: &[String]) -> Result<()> {
             "--port" => o.port = val("--port")?.parse()?,
             "--password" => o.password = val("--password")?,
             "--web" => o.web = true,
+            "--remote" => o.remote = true,
             "--max-fps" => o.max_fps = val("--max-fps")?.parse()?,
             "--debug" => std::env::set_var("UULAN_ENC_DEBUG", "1"),
             x => bail!("unknown host option {x}\n\n{USAGE}"),

@@ -5,6 +5,9 @@
 ; VDD: the Virtual Display Driver package (installer/vdd.env), into $INSTDIR\vdd; --install-service
 ; installs it (the virtual monitor for a PC without one, client/src/host/vdisplay.rs).
 ;
+; ENGINE: a folder with FastPeer's fastp2p.dll and the libwinpthread-1.dll it needs, for remote
+; connections; without it the installed FastRemote has none.
+;
 ; Installs to %ProgramFiles%\FastRemote, or a folder chosen on the 安装位置 page (always one of its own,
 ; named FastRemote; on a local NTFS disk, as the service needs it at boot and the folder gets Program
 ; Files' permissions: the service runs the exe as SYSTEM, so users must not be able to replace it).
@@ -146,6 +149,13 @@ Section "FastRemote（必需）" SecMain
     ${EndIf}
   SetOverwrite on
   File "/oname=FastRemote.ico" "${ICON}"
+!ifdef ENGINE
+  File "${ENGINE}\fastp2p.dll"
+  File "${ENGINE}\libwinpthread-1.dll"
+!else
+  Delete "$INSTDIR\fastp2p.dll"
+  Delete "$INSTDIR\libwinpthread-1.dll"
+!endif
 !ifdef VDD
   SetOutPath "$INSTDIR\vdd"
   SetOverwrite try
@@ -251,6 +261,8 @@ Section "-setup"
   ${AndIf} $OldDir != $INSTDIR
     DetailPrint "正在删除原来位置的 FastRemote：$OldDir"
     Delete /REBOOTOK "$OldDir\FastRemote.exe"
+    Delete /REBOOTOK "$OldDir\fastp2p.dll"
+    Delete /REBOOTOK "$OldDir\libwinpthread-1.dll"
     Delete "$OldDir\FastRemote.ico"
     Delete "$OldDir\uninstall.exe"
     RMDir /r /REBOOTOK "$OldDir\vdd"
@@ -417,6 +429,8 @@ Section "Uninstall"
   Pop $0
 
   Delete /REBOOTOK "$INSTDIR\FastRemote.exe"
+  Delete /REBOOTOK "$INSTDIR\fastp2p.dll"
+  Delete /REBOOTOK "$INSTDIR\libwinpthread-1.dll"
   Delete "$INSTDIR\FastRemote.ico"
   RMDir /r "$INSTDIR\vdd"
   Delete "$INSTDIR\uninstall.exe"

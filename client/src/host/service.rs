@@ -293,6 +293,8 @@ pub fn install() -> Result<()> {
                     Err(e) => bail!("无法复制到 {}：{e}", target.display()),
                 }
             }
+            // Not the FastPeer engine beside a portable exe: that may lie in a downloads folder, where
+            // a DLL can be planted, and here it would run as SYSTEM. The setup program brings it.
         }
         let bin = wide(&format!("\"{}\" --service", target.display()));
         let svc = match existing {
@@ -849,6 +851,9 @@ fn app_running() -> bool {
 pub fn run_system_host() -> Result<()> {
     super::SYSTEM_MODE.store(true, Relaxed);
     super::open_log_at(&data_dir().join("system-host.log"));
+    // A key and paired devices of its own, where only SYSTEM and administrators can read them.
+    uulan_core::remote::set_dir(data_dir());
+    uulan_core::remote::set_device_name(&std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into()));
     struct StopEvent(Option<HANDLE>);
     impl StopEvent {
         fn wait(&self, timeout_ms: u32) -> bool {
@@ -912,6 +917,7 @@ pub fn run_system_host() -> Result<()> {
         }
     };
     web(&cfg);
+    let mut remote_error = String::new();
     let mut signed_in = user_data_dir().is_some();
     // Someone already signed in when this host starts (the service restarted, an update): as if
     // they had just signed in.
@@ -940,6 +946,12 @@ pub fn run_system_host() -> Result<()> {
         cfg = c;
 
         let dir = user_data_dir();
+        // At the sign-in screen: as it was.
+        if let Some(why) = dir.as_ref().and_then(|d| uulan_core::remote::follow(d).err()).filter(|w| *w != remote_error) {
+            log(format!("remote: {why}"));
+            remote_error = why;
+        }
+        server.set_remote(effective(&cfg) && uulan_core::remote::book().allow);
         if dir.is_some() != signed_in {
             signed_in = dir.is_some();
             grace_until = signed_in.then(|| Instant::now() + APP_GRACE);
@@ -964,14 +976,28 @@ pub fn run_system_host() -> Result<()> {
             let cmd = dir.join("service-cmd");
             if let Ok(s) = std::fs::read_to_string(&cmd) {
                 let _ = std::fs::remove_file(&cmd);
-                if s.trim() == "disconnect" {
-                    server.disconnect();
+                for line in s.lines() {
+                    match line.split_whitespace().collect::<Vec<_>>()[..] {
+                        ["disconnect"] => server.disconnect(),
+                        ["pair", id, answer] => {
+                            if let Ok(id) = id.parse() {
+                                uulan_core::remote::answer_pairing(id, answer == "yes");
+                            }
+                        }
+                        ["unpair", key] => {
+                            if let Err(e) = uulan_core::remote::unpair_viewer(key) {
+                                log(format!("remote: {e}"));
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
             let st = serde_json::json!({
                 "peer": *peer.lock().unwrap(),
                 "enabled": effective(&cfg),
                 "pid": std::process::id(),
+                "remote": uulan_core::remote::host_state(),
                 "time": crate::config::unix_now(),
             });
             let tmp = dir.join("service-status.json.tmp");
@@ -982,14 +1008,33 @@ pub fn run_system_host() -> Result<()> {
     }
 }
 
-/// The app's side of service-status.json: the current viewer, if the system host is alive.
-pub fn read_status(dir: &Path) -> Option<Option<String>> {
+/// service-status.json, if the system host is alive.
+fn status_file(dir: &Path) -> Option<serde_json::Value> {
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("service-status.json")).ok()?).ok()?;
     let fresh = v["time"].as_u64().is_some_and(|t| crate::config::unix_now().saturating_sub(t) <= 5);
-    fresh.then(|| v["peer"].as_str().map(str::to_string))
+    fresh.then_some(v)
+}
+
+/// The app's side of it: the current viewer.
+pub fn read_status(dir: &Path) -> Option<Option<String>> {
+    status_file(dir).map(|v| v["peer"].as_str().map(str::to_string))
+}
+
+/// And the system host as one reached through FastPeer.
+pub fn read_remote(dir: &Path) -> Option<uulan_core::remote::HostState> {
+    serde_json::from_value(status_file(dir)?["remote"].take()).ok()
+}
+
+/// Something for the system host to do: it looks every second.
+pub fn send_command(dir: &Path, line: &str) {
+    use std::io::Write;
+    let f = std::fs::OpenOptions::new().append(true).create(true).open(dir.join("service-cmd"));
+    if let Err(e) = f.and_then(|mut f| writeln!(f, "{line}")) {
+        log(format!("service-cmd: {e}"));
+    }
 }
 
 /// The app asks the system host to end the current session.
 pub fn request_disconnect(dir: &Path) {
-    let _ = std::fs::write(dir.join("service-cmd"), "disconnect");
+    send_command(dir, "disconnect");
 }

@@ -108,9 +108,13 @@ pub fn hevc_444_available() -> bool {
     unsafe { ls_hevc_444_supported() }
 }
 
+pub fn device_name() -> String {
+    take(unsafe { ls_computer_name() }).unwrap_or_else(|| "Mac".into())
+}
+
 pub fn platform() -> Platform {
     Platform {
-        device_name: take(unsafe { ls_computer_name() }).unwrap_or_else(|| "Mac".into()),
+        device_name: device_name(),
         os: proto::OS_MAC,
         hevc_available: Arc::new(hevc_available),
         run_session: Arc::new(run_session),
@@ -159,9 +163,13 @@ fn reveal(path: &std::path::Path) {
 }
 
 /// `uulan --host`: the host without the main window, until the process is killed.
-pub fn run_host_cli(port: u16, password: &str, web: bool) -> anyhow::Result<()> {
+pub fn run_host_cli(port: u16, password: &str, web: bool, remote: bool) -> anyhow::Result<()> {
     MacHost.start(port, password, Box::new(|peer| eprintln!("host: {}", peer.as_deref().unwrap_or("no session"))))?;
     eprintln!("FastRemote host listening on TCP {port}");
+    if remote {
+        host::set_remote(true);
+        crate::remote_cli::host();
+    }
     if let Some(p) = host::set_web(web)? {
         eprintln!("web viewer: https://<this computer's address>:{p}/");
     }
@@ -204,6 +212,10 @@ impl HostBackend for MacHost {
 
     fn set_web(&self, on: bool) -> Result<Option<u16>, String> {
         host::set_web(on).map_err(|e| format!("{e:#}"))
+    }
+
+    fn set_remote(&self, on: bool) {
+        host::set_remote(on);
     }
 
     fn has_web(&self) -> bool {

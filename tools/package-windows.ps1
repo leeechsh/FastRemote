@@ -6,6 +6,8 @@
 #
 # Needs Rust (MSVC toolchain), the Windows SDK (GPUI compiles its shaders with its fxc.exe; it
 # comes with the Visual Studio C++ build tools) and NSIS 3 (https://nsis.sourceforge.io).
+# $env:FASTREMOTE_ENGINE_DIR: a folder with FastPeer's fastp2p.dll and libwinpthread-1.dll, for
+# remote connections. Without it the installed app has none, and shows nothing of them.
 #   -SkipBuild   package the last build in target\release as it is
 param([switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
@@ -40,6 +42,13 @@ if (-not $makensis) {
   $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
   if (-not (Test-Path $makensis)) { throw 'makensis not found: install NSIS 3 (https://nsis.sourceforge.io)' }
 }
-& $makensis /V2 /WX /INPUTCHARSET UTF8 "/DVERSION=$version" "/DEXE=$PWD\dist\FastRemote.exe" "/DVDD=$vdd" "/DOUTFILE=$PWD\dist\FastRemote-setup.exe" installer\uulan.nsi
+$engine = @()
+if ($env:FASTREMOTE_ENGINE_DIR) {
+  foreach ($f in 'fastp2p.dll', 'libwinpthread-1.dll') {
+    if (-not (Test-Path (Join-Path $env:FASTREMOTE_ENGINE_DIR $f))) { throw "no $f in $env:FASTREMOTE_ENGINE_DIR" }
+  }
+  $engine = @("/DENGINE=$((Resolve-Path $env:FASTREMOTE_ENGINE_DIR).Path)")
+}
+& $makensis /V2 /WX /INPUTCHARSET UTF8 @engine "/DVERSION=$version" "/DEXE=$PWD\dist\FastRemote.exe" "/DVDD=$vdd" "/DOUTFILE=$PWD\dist\FastRemote-setup.exe" installer\uulan.nsi
 if ($LASTEXITCODE -ne 0) { throw 'makensis failed' }
 "dist\FastRemote.exe, dist\FastRemote-setup.exe $version"

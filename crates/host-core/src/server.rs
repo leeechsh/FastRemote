@@ -91,6 +91,8 @@ pub struct Server {
     last: Mutex<Option<Arc<Over>>>,
     held: Mutex<Held>,
     on_status: Mutex<Option<StatusFn>>,
+    /// Taking sessions through FastPeer (`set_remote`): what ends that.
+    pub(crate) remote: Mutex<Option<Arc<AtomicBool>>>,
     pub(crate) tlog: Option<Arc<TelemetryLog>>,
 }
 
@@ -117,6 +119,7 @@ impl Server {
             last: Mutex::new(None),
             held: Mutex::default(),
             on_status: Mutex::new(None),
+            remote: Mutex::default(),
             tlog: opts.telemetry_log.clone().map(TelemetryLog::open),
             opts: Options { port: tcp_port, ..opts },
         });
@@ -134,11 +137,11 @@ impl Server {
                     let why = s.off_reason.lock().unwrap().clone();
                     let _ = std::thread::Builder::new()
                         .name("host-refuse".into())
-                        .spawn(move || session::refuse_off(stream, &why));
+                        .spawn(move || session::refuse_off(stream.into(), &why));
                     continue;
                 }
                 let s = s.clone();
-                let _ = std::thread::Builder::new().name("host-session".into()).spawn(move || session::run(s, stream));
+                let _ = std::thread::Builder::new().name("host-session".into()).spawn(move || session::run_tcp(s, stream));
             }
         })?;
         if let Some(t) = &server.tlog {
@@ -170,6 +173,11 @@ impl Server {
     /// The viewer behind a connection from `peer`, if that is a tunnel.
     pub(crate) fn behind(&self, peer: SocketAddr) -> Option<SocketAddr> {
         self.tunnels.lock().unwrap().get(&peer).copied()
+    }
+
+    /// Whether connections are taken now; if not, what to tell a viewer.
+    pub(crate) fn refusal(&self) -> Option<String> {
+        (!self.enabled.load(Relaxed)).then(|| self.off_reason.lock().unwrap().clone())
     }
 
     pub(crate) fn current(&self) -> Option<Arc<Session>> {

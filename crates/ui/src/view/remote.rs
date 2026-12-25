@@ -1,0 +1,299 @@
+//! 远程连接 on the pages: the login in 设置, this computer as a host on 本机, and pairing, which
+//! shows on top of every page.
+
+use super::*;
+use uulan_core::remote::{PairStep, Paired, Status, SCHEME};
+
+const CODE_TRIES: u8 = 3;
+
+/// A box on top of the page that wants an answer.
+fn ask_card(title: String, theme: &Theme) -> Div {
+    v_flex()
+        .gap_2()
+        .px_4()
+        .py_3()
+        .rounded(px(7.))
+        .border_1()
+        .border_color(theme.primary.opacity(0.3))
+        .bg(theme.primary.opacity(0.07))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+}
+
+fn note(text: impl Into<SharedString>, theme: &Theme) -> Div {
+    div().text_sm().text_color(theme.muted_foreground).child(text.into())
+}
+
+/// "123456" as people read it out: "123 456".
+fn spaced(code: &str) -> String {
+    match code.split_at_checked(3) {
+        Some((a, b)) => format!("{a} {b}"),
+        None => code.into(),
+    }
+}
+
+fn login_text(s: &Status) -> (bool, String) {
+    match (s.online, s.running, &s.error) {
+        (true, ..) => (true, "已连上网关".into()),
+        (false, true, Some(e)) => (false, format!("没有连上网关，正在重试：{e}")),
+        (false, true, None) => (false, "正在连接网关…".into()),
+        (false, false, Some(e)) => (false, format!("没有连上网关：{e}")),
+        (false, false, None) => (false, "连接远程电脑时会自动登录".into()),
+    }
+}
+
+impl MainView {
+    /// A device wants to be allowed to control this computer.
+    pub(super) fn pair_request_card(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let r = self.state.read(cx).remote.host.request.clone()?;
+        let theme = cx.theme().clone();
+        let who = if r.name.is_empty() { r.node.clone() } else { format!("{}（{}）", r.name, r.node) };
+        let id = r.id;
+        let yes = cx.listener(move |this, _, _, cx| this.state.update(cx, |s, cx| s.answer_pairing(id, true, cx)));
+        let no = cx.listener(move |this, _, _, cx| this.state.update(cx, |s, cx| s.answer_pairing(id, false, cx)));
+        let card = ask_card(format!("「{who}」想配对，以便控制这台电脑"), &theme)
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(div().text_sm().text_color(theme.muted_foreground).child("配对码"))
+                    .child(div().font_family(theme.mono_font_family.clone()).text_2xl().child(spaced(&r.code))),
+            )
+            .child(note(
+                "先在那台设备上输入这个配对码。等那边提示「配对码一致」以后，再点「允许」。不是你自己的操作，就点「拒绝」。\
+                 配对以后，对方连接时仍然要输入本机的密码。",
+                &theme,
+            ))
+            .child(
+                h_flex()
+                    .pt_1()
+                    .gap_2()
+                    .child(Button::new("pair-allow").primary().small().label("允许").on_click(yes))
+                    .child(Button::new("pair-refuse").outline().small().label("拒绝").on_click(no)),
+            );
+        Some(card.into_any_element())
+    }
+
+    pub(super) fn type_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let code = self.pair_code.read(cx).value().to_string();
+        if code.trim().is_empty() {
+            return;
+        }
+        self.pair_code.update(cx, |i, cx| i.set_value("", window, cx));
+        self.state.update(cx, |s, _| s.type_code(&code));
+    }
+
+    /// Pairing with a computer to control.
+    pub(super) fn pairing_card(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let s = self.state.read(cx);
+        let p = s.pairing.as_ref()?;
+        let (node, step) = (p.node.clone(), p.step.clone());
+        let theme = cx.theme().clone();
+        let cancel = Button::new("pair-cancel").ghost().small().label("取消").on_click(cx.listener(|this, _, window, cx| {
+            this.pair_code.update(cx, |i, cx| i.set_value("", window, cx));
+            this.state.update(cx, |s, cx| {
+                s.cancel_pairing();
+                cx.notify();
+            });
+        }));
+        let card = ask_card(format!("第一次连接「{node}」，需要配对"), &theme);
+        let card = match step {
+            PairStep::Calling => card.child(note("正在联系那台电脑…", &theme)).child(h_flex().child(cancel)),
+            PairStep::TypeCode(wrong) => card
+                .child(note("那台电脑上的 FastRemote 会显示一个配对码。在这里输入它：", &theme))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(Input::new(&self.pair_code).w(px(150.)))
+                        .child(
+                            Button::new("pair-code")
+                                .primary()
+                                .small()
+                                .label("确定")
+                                .on_click(cx.listener(|this, _, window, cx| this.type_code(window, cx))),
+                        )
+                        .child(cancel),
+                )
+                .when(wrong > 0, |d| {
+                    let left = CODE_TRIES.saturating_sub(wrong);
+                    d.child(div().text_sm().text_color(theme.danger).child(format!("配对码不对，还能再试 {left} 次")))
+                }),
+            PairStep::Waiting => card.child(note("配对码一致。请在那台电脑上点「允许」。", &theme)).child(h_flex().child(cancel)),
+        };
+        Some(card.into_any_element())
+    }
+
+    /// The paired devices in `list`, each with a button that removes it.
+    fn paired_rows(
+        &self,
+        id: &'static str,
+        what: &'static str,
+        list: &[Paired],
+        theme: &Theme,
+        remove: fn(&mut AppState, &Paired, &mut Context<AppState>),
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let row = |(i, p): (usize, &Paired)| {
+            let owned = p.clone();
+            let title = if p.name.is_empty() { p.node.clone() } else { p.name.clone() };
+            let button = Button::new((id, i)).outline().small().label("移除").on_click(cx.listener(move |this, _, _, cx| {
+                this.state.update(cx, |s, cx| remove(s, &owned, cx));
+            }));
+            let desc = if p.name.is_empty() { what.to_string() } else { format!("{}  ·  {what}", p.node) };
+            setting_row(title, Some(desc.into()), button, false, theme).into_any_element()
+        };
+        list.iter().enumerate().map(row).collect()
+    }
+
+    /// 远程连接 on the 本机 page.
+    pub(super) fn remote_host_block(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        let s = self.state.read(cx);
+        if !s.remote.available {
+            return None;
+        }
+        let (r, host_on) = (s.remote.clone(), s.host_on);
+        let mut g = group(&theme).child(setting_row(
+            "允许配对过的设备从外面控制这台电脑",
+            Some("不在同一局域网时也能连接，经 FastPeer 网关互相找到，画面和操作在两台电脑之间直接加密传输。新设备要先在这里点「允许」配对。".into()),
+            Switch::new("host-remote").checked(r.book.allow).on_click(cx.listener(|this, c: &bool, _, cx| {
+                let c = *c;
+                this.state.update(cx, |s, cx| s.set_remote_allowed(c, cx));
+            })),
+            true,
+            &theme,
+        ));
+        let line = |d: AnyElement| div().px_4().py_3().border_t_1().border_color(theme.border).text_sm().child(d);
+        if r.book.allow && r.gateway.is_none() {
+            let go = Button::new("remote-to-settings").outline().small().label("去设置").on_click(cx.listener(|this, _, _, cx| {
+                this.state.update(cx, |s, cx| {
+                    s.page = Page::Settings;
+                    cx.notify();
+                })
+            }));
+            g = g.child(setting_row("还没有登录 FastPeer 网关", Some("先在「设置」的「远程连接」里选择登录配置。".into()), go, false, &theme));
+        } else if r.book.allow && !host_on {
+            g = g.child(line(note("先打开上面的「允许其他设备控制这台电脑」。", &theme).into_any_element()));
+        } else if r.book.allow {
+            let address = format!("{SCHEME}{}", r.host.node);
+            let copied = address.clone();
+            let (online, text) = login_text(&r.host.login);
+            let text = if online { "可以从外面连接".into() } else { text };
+            g = g
+                .child(line(status_item(if online { theme.success } else { theme.warning }, text).into_any_element()))
+                .child(info_row(
+                    "远程地址",
+                    h_flex()
+                        .gap_1()
+                        .child(div().font_family(theme.mono_font_family.clone()).text_sm().child(address))
+                        .child(
+                            Button::new("remote-copy")
+                                .icon(IconName::Copy)
+                                .ghost()
+                                .xsmall()
+                                .tooltip("复制远程地址")
+                                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))),
+                        ),
+                    false,
+                    &theme,
+                ));
+        }
+        let rows = self.paired_rows("viewer-remove", "可以控制这台电脑", &r.host.viewers, &theme, |s, p, cx| s.unpair_viewer(&p.key, cx), cx);
+        let hint = "配对过的设备。移除后要重新配对才能再连接，正在进行的连接会断开";
+        Some(
+            v_flex()
+                .gap_2()
+                .child(section("远程连接", &theme))
+                .child(g.when(!rows.is_empty(), |g| g.child(line(note(hint, &theme).into_any_element()))).children(rows))
+                .into_any_element(),
+        )
+    }
+
+    fn pick_login(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("使用".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(file) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |this, cx| this.state.update(cx, |s, cx| s.remote_login(&file, cx)));
+        })
+        .detach();
+    }
+
+    pub(super) fn save_node(&mut self, cx: &mut Context<Self>) {
+        let typed = self.node_name.read(cx).value().to_string();
+        self.node_error = self.state.update(cx, |s, cx| s.set_remote_node(&typed, cx)).err();
+        self.editing_node = self.node_error.is_some();
+        cx.notify();
+    }
+
+    /// 远程连接 on the 设置 page.
+    pub(super) fn remote_settings_block(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        let s = self.state.read(cx);
+        if !s.remote.available {
+            return None;
+        }
+        let (r, error) = (s.remote.clone(), s.remote_error.clone());
+        let logged_in = r.gateway.is_some();
+        let desc = match (&r.gateway, error) {
+            (_, Some(e)) => e,
+            (Some(g), None) => format!("网关 {g}  ·  {}", login_text(&r.login).1),
+            (None, None) => "没有登录。选择 FastPeer 客户端的登录配置（client.json）；它会复制一份，只有当前用户能读".into(),
+        };
+        let buttons = h_flex()
+            .gap_1()
+            .child(
+                Button::new("remote-login")
+                    .outline()
+                    .small()
+                    .label(if logged_in { "更换…" } else { "选择登录配置…" })
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_login(cx))),
+            )
+            .when(logged_in, |d| {
+                d.child(
+                    Button::new("remote-logout")
+                        .ghost()
+                        .small()
+                        .label("退出登录")
+                        .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.remote_logout(cx)))),
+                )
+            });
+        let node = r.book.node.clone();
+        let name_desc = match self.node_error {
+            Some(why) => why,
+            None => "别的设备用「fastpeer:」加这个名字连接本机。同一网关里不能重名；改名后，配对过的设备要用新地址重新配对",
+        };
+        let name_control: AnyElement = if self.editing_node {
+            h_flex()
+                .gap_1()
+                .child(Input::new(&self.node_name).w(px(210.)))
+                .child(Button::new("node-save").primary().small().label("保存").on_click(cx.listener(|this, _, _, cx| this.save_node(cx))))
+                .child(Button::new("node-cancel").ghost().small().label("取消").on_click(cx.listener(|this, _, _, cx| {
+                    (this.editing_node, this.node_error) = (false, None);
+                    cx.notify();
+                })))
+                .into_any_element()
+        } else {
+            h_flex()
+                .gap_2()
+                .child(div().font_family(theme.mono_font_family.clone()).text_sm().child(node.clone()))
+                .child(Button::new("node-edit").outline().small().label("改名").on_click(cx.listener(move |this, _, window, cx| {
+                    this.node_name.update(cx, |i, cx| i.set_value(node.clone(), window, cx));
+                    this.editing_node = true;
+                    cx.notify();
+                })))
+                .into_any_element()
+        };
+        let rows = self.paired_rows("host-remove", "可以从这里控制的电脑；移除后再连接要重新配对", &r.book.hosts, &theme, |s, p, cx| s.unpair_host(&p.node, cx), cx);
+        Some(
+            v_flex()
+                .gap_2()
+                .child(section_with_hint("远程连接", "不在同一局域网时，经 FastPeer 网关连接（测试功能）", &theme))
+                .child(
+                    group(&theme)
+                        .child(setting_row("FastPeer 登录", Some(desc.into()), buttons, true, &theme))
+                        .child(setting_row("本机的设备名", Some(name_desc.into()), name_control, false, &theme))
+                        .children(rows),
+                )
+                .into_any_element(),
+        )
+    }
+}

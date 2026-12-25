@@ -105,6 +105,41 @@ impl uulan_ui::HostBackend for WinHost {
         uulan_web::available()
     }
 
+    fn set_remote(&self, on: bool) {
+        // The system host does as the saved settings say, and is logged in under this computer's
+        // name: this process needs another.
+        uulan_core::remote::set_viewer_only(self.server.lock().unwrap().is_none() && service::running());
+        if let Some(s) = self.server.lock().unwrap().as_ref() {
+            s.set_remote(on);
+        }
+    }
+
+    fn remote_state(&self) -> uulan_core::remote::HostState {
+        if self.service_mode() {
+            return app_dir().and_then(|d| service::read_remote(&d)).unwrap_or_default();
+        }
+        uulan_core::remote::host_state()
+    }
+
+    fn answer_pairing(&self, id: u64, allow: bool) {
+        if !self.service_mode() {
+            return uulan_core::remote::answer_pairing(id, allow);
+        }
+        if let Some(d) = app_dir() {
+            service::send_command(&d, &format!("pair {id} {}", if allow { "yes" } else { "no" }));
+        }
+    }
+
+    fn unpair(&self, key: &str) {
+        if self.service_mode() {
+            if let Some(d) = app_dir() {
+                service::send_command(&d, &format!("unpair {key}"));
+            }
+        } else if let Err(e) = uulan_core::remote::unpair_viewer(key) {
+            host::log(e);
+        }
+    }
+
     fn disconnect(&self) {
         if let Some(s) = self.server.lock().unwrap().as_ref() {
             return s.disconnect();

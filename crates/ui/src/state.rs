@@ -6,13 +6,16 @@ use crate::{HostBackend, Launch, Permission, PermissionWarning, Platform};
 use futures::{channel::mpsc, StreamExt};
 use gpui_kit::*;
 use uulan_core::update::Update;
-use uulan_core::config::{new_password, unix_now, Config, SavedHost};
+use uulan_core::config::{new_password, node_of, unix_now, Config, SavedHost, SCHEME};
 use uulan_core::discovery::{self, Found};
 use uulan_core::proto::DEFAULT_PORT;
 use uulan_core::session::{SessionCtl, SessionEnd, SessionRequest};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+mod remote;
+pub use remote::{Pairing, RemoteView};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -42,6 +45,11 @@ pub enum Msg {
     UpdateChecked(Result<Option<Update>, String>),
     /// In-app installer progress or result (update.rs).
     UpdateInstall(InstallStage),
+    /// Remote connections changed (state/remote.rs).
+    Remote(RemoteView),
+    /// How the pairing with this number goes, and ended.
+    PairStep(u64, uulan_core::remote::PairStep),
+    Paired(u64, Result<(), String>),
 }
 
 /// 检查更新：后台定时查（update::spawn），也能在「关于」里手动查。
@@ -210,6 +218,12 @@ pub struct AppState {
     pub autostart: Option<bool>,
     pub autostart_busy: bool,
     pub autostart_error: Option<String>,
+    /// Remote connections: as they are, why the last change of them failed, and the pairing with a
+    /// computer to control that is going on.
+    pub remote: RemoteView,
+    pub remote_error: Option<String>,
+    pub pairing: Option<Pairing>,
+    remote_kick: Arc<AtomicBool>,
     tx: mpsc::UnboundedSender<Msg>,
     _rx: Task<()>,
 }
@@ -222,6 +236,8 @@ fn perm_warning(perms: &[Permission]) -> Option<PermissionWarning> {
 /// A connection that would show this computer inside itself, endlessly: to its own address, or
 /// back to the computer that is controlling it right now.
 struct LoopCheck {
+    /// The controlling computer's name at the FastPeer gateway, if it came through that.
+    peer_node: Option<String>,
     peer: Option<std::net::Ipv4Addr>,
     peer_name: Option<String>,
     same_name: bool,
@@ -231,6 +247,12 @@ impl LoopCheck {
     /// Why not to connect to `addr` (resolving a name may take a moment: the session thread).
     fn refuse(&self, addr: &str, port: u16) -> Option<String> {
         use std::net::{IpAddr, ToSocketAddrs};
+        if let Some(node) = node_of(addr) {
+            // (This computer's own name is refused when dialling.)
+            return self.peer_node.as_deref().is_some_and(|p| p == node).then(|| {
+                format!("「{node}」正在控制这台电脑，再从这里连回它，两边画面会互相套住、无限嵌套。请先在任意一边断开那次控制")
+            });
+        }
         let ips: Vec<std::net::Ipv4Addr> = (addr, port)
             .to_socket_addrs()
             .map(|a| {
@@ -257,11 +279,19 @@ impl LoopCheck {
     }
 }
 
-/// "addr" or "addr:port" -> (addr, port).
+/// The saved devices to ask directly: discovery can't reach those behind FastPeer.
+fn probes(cfg: &Config) -> Vec<(String, u16)> {
+    cfg.hosts.iter().filter(|h| node_of(&h.addr).is_none()).map(|h| (h.addr.clone(), h.port)).collect()
+}
+
+/// "addr" or "addr:port" -> (addr, port). "fastpeer:NODE" is an address of its own.
 pub fn parse_target(s: &str) -> Option<(String, u16)> {
     let s = s.trim();
     if s.is_empty() {
         return None;
+    }
+    if let Some(node) = node_of(s) {
+        return Some((format!("{SCHEME}{node}"), DEFAULT_PORT));
     }
     if let Some((h, p)) = s.rsplit_once(':') {
         if !h.contains(':') {
@@ -299,7 +329,7 @@ impl AppState {
         let (tx, rx_task) = Self::message_pump(cx);
         let cfg = Config::load();
         let scanner = Scanner::spawn(DEFAULT_PORT, tx.clone());
-        *scanner.saved.lock().unwrap() = cfg.hosts.iter().map(|h| (h.addr.clone(), h.port)).collect();
+        *scanner.saved.lock().unwrap() = probes(&cfg);
         crate::update::spawn(crate::view::app_version(), tx.clone());
         let autostart = platform.host.as_ref().and_then(|h| h.autostart());
         AppState {
@@ -328,6 +358,10 @@ impl AppState {
             autostart,
             autostart_busy: false,
             autostart_error: None,
+            remote: RemoteView::default(),
+            remote_error: None,
+            pairing: None,
+            remote_kick: Arc::default(),
             tx,
             _rx: rx_task,
         }
@@ -363,6 +397,10 @@ impl AppState {
             autostart: None,
             autostart_busy: false,
             autostart_error: None,
+            remote: RemoteView::default(),
+            remote_error: None,
+            pairing: None,
+            remote_kick: Arc::default(),
             tx,
             _rx: rx_task,
         }
@@ -381,6 +419,7 @@ impl AppState {
             self.host_start(cx);
         }
         self.watch_permissions(cx);
+        self.watch_remote();
         if self.permission_needed() {
             self.page = Page::Host;
         }
@@ -450,6 +489,13 @@ impl AppState {
             Msg::UpdateInstall(stage) => {
                 self.update.install = stage;
             }
+            Msg::Remote(v) => self.remote_changed(v, cx),
+            Msg::PairStep(id, step) => {
+                if let Some(p) = self.pairing.as_mut().filter(|p| p.id == id) {
+                    p.step = step;
+                }
+            }
+            Msg::Paired(id, r) => self.paired(id, r, cx),
             Msg::LogsExported(r) => {
                 self.log_export = match r {
                     Ok(path) => {
@@ -608,7 +654,7 @@ impl AppState {
 
     /// The scanner asks the saved devices directly too.
     fn sync_probes(&self) {
-        *self.scanner.saved.lock().unwrap() = self.cfg.hosts.iter().map(|h| (h.addr.clone(), h.port)).collect();
+        *self.scanner.saved.lock().unwrap() = probes(&self.cfg);
     }
 
     pub fn found_for(&self, addr: &str, port: u16) -> Option<&Found> {
@@ -677,7 +723,7 @@ impl AppState {
     /// Connect button. `replaces`: the saved device the form was filled from (address, port).
     pub fn connect(&mut self, target: &str, password: &str, replaces: Option<(String, u16)>, cx: &mut Context<Self>) {
         let Some((addr, port)) = parse_target(target) else {
-            self.set_message(true, "请输入被控端的 IP 地址，或在上方选择设备");
+            self.set_message(true, "请输入被控端的地址，或在上方选择设备");
             return;
         };
         if self.session_for(&addr, port).is_some() {
@@ -686,6 +732,11 @@ impl AppState {
         if password.is_empty() {
             self.set_message(true, "请输入密码（被控端的「本机」页或菜单栏 / 托盘图标里可以看到）");
             return;
+        }
+        if let Some(node) = node_of(&addr) {
+            if !self.pair_first(node, target, password, &replaces, cx) {
+                return;
+            }
         }
         let native = self.native_size(Some(&(addr.clone(), port)));
         let host_os = self.found_for(&addr, port).map(|f| f.os);
@@ -777,7 +828,7 @@ impl AppState {
             .and_then(name_of)
             .or_else(|| self.cfg.hosts.iter().find(|h| h.addr == target).map(|h| h.name.clone()));
         let same_name = peer_name.is_some() && target_name == peer_name;
-        LoopCheck { peer, peer_name, same_name }
+        LoopCheck { peer_node: self.host_peer.as_deref().and_then(remote::peer_node), peer, peer_name, same_name }
     }
 
     /// The session to this device, if one runs.
@@ -964,6 +1015,7 @@ impl AppState {
                 self.host_on = true;
                 self.host_error = None;
                 self.apply_host_web();
+                self.apply_remote();
             }
             Err(e) => {
                 self.host_on = false;
@@ -994,6 +1046,7 @@ impl AppState {
             self.host_peer = None;
             self.host_error = None;
             self.apply_host_web();
+            self.apply_remote();
             self.cfg.host.enabled = false;
         }
         self.cfg.save();
@@ -1065,13 +1118,15 @@ mod tests {
 
     #[test]
     fn refuses_connections_that_loop_back() {
-        let none = LoopCheck { peer: None, peer_name: None, same_name: false };
+        let none = LoopCheck { peer_node: None, peer: None, peer_name: None, same_name: false };
         assert!(none.refuse("127.0.0.1", 47800).unwrap().contains("自己的地址"));
         assert!(none.refuse("localhost", 47800).is_some());
         assert!(none.refuse("203.0.113.9", 47800).is_none());
-        let controlled = LoopCheck { peer: Some("203.0.113.9".parse().unwrap()), peer_name: Some("MacMini".into()), same_name: false };
+        let controlled = LoopCheck { peer_node: Some("Office-PC".into()), peer: Some("203.0.113.9".parse().unwrap()), peer_name: Some("MacMini".into()), same_name: false };
         assert!(controlled.refuse("203.0.113.9", 47800).unwrap().contains("「MacMini」正在控制这台电脑"));
         assert!(controlled.refuse("203.0.113.10", 47800).is_none());
+        assert!(controlled.refuse("fastpeer:Office-PC", 47800).unwrap().contains("「Office-PC」正在控制这台电脑"));
+        assert!(controlled.refuse("fastpeer:Office-PC2", 47800).is_none());
         // The same computer on another of its addresses, known by name.
         let by_name = LoopCheck { same_name: true, ..controlled };
         assert!(by_name.refuse("203.0.113.10", 47800).is_some());

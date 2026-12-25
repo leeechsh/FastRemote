@@ -4,6 +4,7 @@
 pub mod carried;
 
 pub use crate::audio::AudioQueue;
+use crate::link::Stream;
 use crate::proto::*;
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{BTreeMap, HashMap};
@@ -74,6 +75,7 @@ pub struct Params {
 #[derive(Clone, Debug)]
 pub struct SessionInfo {
     /// The host's control address (the file connection goes here too).
+    /// 0.0.0.0 for a computer reached through FastPeer (`remote`).
     pub addr: SocketAddr,
     pub token: u32,
     pub udp_port: u16,
@@ -176,7 +178,7 @@ pub enum Event {
 /// host ends the session immediately.
 pub struct Closer {
     stop: Arc<AtomicBool>,
-    tcp: TcpStream,
+    tcp: Stream,
     tcp_tx: Sender<Vec<u8>>,
     coming_back: bool,
 }
@@ -191,6 +193,10 @@ impl Closer {
 impl Drop for Closer {
     fn drop(&mut self) {
         self.stop.store(true, Relaxed);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(s) = self.tcp.session() {
+            crate::remote::forget_live(s);
+        }
         if self.coming_back {
             let _ = self.tcp_tx.send(frame_msg(T_BYE, &[BYE_COMING_BACK]));
             let _ = self.tcp_tx.send(Vec::new()); // the end
@@ -384,6 +390,11 @@ impl Stats {
         push_capped(&mut self.telem_samples.lock().unwrap().present, us);
     }
 
+    /// Packets that weren't there when a later one arrived (since the start).
+    pub fn packets_missing(&self) -> u64 {
+        self.telem_pkts_missing_orig.load(Relaxed) as u64
+    }
+
     pub fn record_frame_rx(&self) {
         self.frames.fetch_add(1, Relaxed);
         self.telem_frames_rx.fetch_add(1, Relaxed);
@@ -528,7 +539,7 @@ pub fn frame_msg(ty: u8, payload: &[u8]) -> Vec<u8> {
     buf
 }
 
-pub fn write_msg(s: &mut TcpStream, ty: u8, payload: &[u8]) -> io::Result<()> {
+pub fn write_msg(s: &mut impl Write, ty: u8, payload: &[u8]) -> io::Result<()> {
     s.write_all(&frame_msg(ty, payload))
 }
 
@@ -541,7 +552,7 @@ fn fnv64(bytes: &[u8]) -> u64 {
     h
 }
 
-pub fn read_msg(s: &mut TcpStream) -> io::Result<(u8, Vec<u8>)> {
+pub fn read_msg(s: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
     let mut len = [0u8; 4];
     s.read_exact(&mut len)?;
     let len = u32::from_le_bytes(len) as usize;
@@ -883,11 +894,11 @@ impl Client {
         self.stats.video_ready.store(true, Relaxed);
     }
 
-    /// The control connection's socket (the Mac viewer asks which interface it uses).
+    /// The control connection's socket (the Mac viewer asks which interface it uses). -1: it has none.
     #[cfg(unix)]
     pub fn tcp_fd(&self) -> i32 {
         use std::os::unix::io::AsRawFd;
-        self.closer.tcp.as_raw_fd()
+        self.closer.tcp.tcp().map_or(-1, |s| s.as_raw_fd())
     }
 }
 
@@ -1094,36 +1105,71 @@ pub fn connect(_host: &str, _port: u16, _p: &Params) -> Result<Client> {
     bail!("no sockets in a browser: carried::Carried")
 }
 
+/// Where a session's packets go and come from.
+#[cfg(not(target_arch = "wasm32"))]
+enum Packets {
+    Udp(UdpSocket),
+    Engine(crate::engine::Session),
+}
+
+/// `host`: an address or a name on the local network, or `fastpeer:NODE` for a paired computer.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn connect(host: &str, port: u16, p: &Params) -> Result<Client> {
+    if let Some(node) = crate::remote::node_of(host) {
+        let (session, control) = crate::remote::dial(node).map_err(|e| anyhow!(e))?;
+        return begin(control.into(), SocketAddr::from(([0, 0, 0, 0], 0)), Some(session), p);
+    }
     let addr = (host, port)
         .to_socket_addrs()
         .ok()
         .and_then(|mut a| a.find(|a| a.is_ipv4()))
         .ok_or_else(|| anyhow!(crate::session::host_not_found(host)))?;
     // Shown to the user as is (every viewer).
-    let mut tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+    let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
         .map_err(|e| anyhow!(crate::session::connect_failed(addr, &e)))?;
     tcp.set_nodelay(true)?;
+    begin(tcp.into(), addr, None, p)
+}
 
+#[cfg(not(target_arch = "wasm32"))]
+fn begin(mut tcp: Stream, addr: SocketAddr, engine: Option<crate::engine::Session>, p: &Params) -> Result<Client> {
     write_msg(&mut tcp, T_HELLO, &hello(p))?;
 
     let (body, early_events) = read_hello_ack(&mut tcp)?;
     let info = SessionInfo::from_ack(&body, addr, p)?;
 
-    let sock = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
-    // Big enough for a 4K keyframe burst; macOS caps it at kern.ipc.maxsockbuf (8 MB).
-    for mb in [16, 8, 6, 4, 2] {
-        if sock.set_recv_buffer_size(mb << 20).is_ok() {
-            break;
-        }
-    }
-    let _ = sock.set_send_buffer_size(1 << 20);
-    let _ = sock.set_tos(0xB8);
-    sock.bind(&SocketAddr::from(([0, 0, 0, 0], 0)).into())?;
-    let udp: UdpSocket = sock.into();
-    udp.set_read_timeout(Some(Duration::from_millis(2)))?;
     let host_udp = SocketAddr::new(addr.ip(), info.udp_port);
+    let (packets, out, input_out) = match engine {
+        Some(s) => {
+            crate::remote::note_live(info.token, &s);
+            let (a, b) = (s.clone(), s.clone());
+            // A full queue means that the path takes nothing now: late, these are worth nothing.
+            let to = |s: crate::engine::Session| -> PacketOut {
+                Arc::new(move |p: &[u8]| {
+                    let _ = s.send(crate::remote::CH_INPUT, p, &[]);
+                })
+            };
+            (Packets::Engine(s), to(a), to(b))
+        }
+        None => {
+            let sock = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+            // Big enough for a 4K keyframe burst; macOS caps it at kern.ipc.maxsockbuf (8 MB).
+            for mb in [16, 8, 6, 4, 2] {
+                if sock.set_recv_buffer_size(mb << 20).is_ok() {
+                    break;
+                }
+            }
+            let _ = sock.set_send_buffer_size(1 << 20);
+            let _ = sock.set_tos(0xB8);
+            sock.bind(&SocketAddr::from(([0, 0, 0, 0], 0)).into())?;
+            let udp: UdpSocket = sock.into();
+            udp.set_read_timeout(Some(Duration::from_millis(2)))?;
+            let input_udp = UdpSocket::bind(("0.0.0.0", 0)).context("bind input UDP socket")?;
+            input_udp.set_nonblocking(true)?;
+            let out = packets_to(udp.try_clone()?, host_udp);
+            (Packets::Udp(udp), out, packets_to(input_udp, host_udp))
+        }
+    };
 
     let stats = info.new_stats();
     let audio = Arc::new(AudioQueue::default());
@@ -1151,13 +1197,7 @@ pub fn connect(host: &str, port: u16, p: &Params) -> Result<Client> {
             }
         })?;
     }
-    let input_bind: SocketAddr = match host_udp {
-        SocketAddr::V4(_) => SocketAddr::from(([0, 0, 0, 0], 0)),
-        SocketAddr::V6(_) => SocketAddr::from(([0u16; 8], 0)),
-    };
-    let input_udp = UdpSocket::bind(input_bind).context("bind input UDP socket")?;
-    input_udp.set_nonblocking(true)?;
-    let input = InputSender::new(tcp_tx, packets_to(input_udp, host_udp), info.token, stats.clone(), info.swaps_ctrl_cmd(p));
+    let input = InputSender::new(tcp_tx, input_out, info.token, stats.clone(), info.swaps_ctrl_cmd(p));
 
     let (ev_tx, ev_rx) = channel();
     for ev in early_events {
@@ -1195,14 +1235,24 @@ pub fn connect(host: &str, port: u16, p: &Params) -> Result<Client> {
         })?;
     }
 
-    let out = packets_to(udp.try_clone()?, host_udp);
     let (mut rx, frame_rx) = UdpRx::new(out, host_udp.ip(), info.token, info.telemetry, input.clone(), audio.clone(), stop, notices);
     rx.regions = info.regions;
-    if std::env::var_os("UULAN_SMALL_PACKETS").is_some() || SMALL_PACKET_HOSTS.lock().unwrap().contains(&addr.ip()) {
-        rx.ask_small_packets(now_us());
-    }
     let frame_sink = rx.sink_slot.clone();
-    std::thread::Builder::new().name("udp-rx".into()).spawn(move || rx.run(udp))?;
+    let thread = std::thread::Builder::new().name("udp-rx".into());
+    match packets {
+        Packets::Udp(udp) => {
+            if std::env::var_os("UULAN_SMALL_PACKETS").is_some() || SMALL_PACKET_HOSTS.lock().unwrap().contains(&addr.ip()) {
+                rx.ask_small_packets(now_us());
+            }
+            thread.spawn(move || rx.run(udp))?;
+        }
+        Packets::Engine(s) => {
+            rx.units = (ENGINE_PAYLOAD, ENGINE_SMALL_PAYLOAD);
+            // The host sees what the path takes: nothing to find out here.
+            rx.small_seen = true;
+            thread.spawn(move || rx.run_engine(s))?;
+        }
+    }
 
     Ok(Client { info, input, stats, audio, frames: frame_rx, frame_sink, events: ev_rx, closer })
 }
@@ -1221,7 +1271,7 @@ fn before_hello_ack(ty: u8, body: &[u8], skipped: &mut usize, early: &mut Vec<Ev
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read_hello_ack(tcp: &mut TcpStream) -> Result<(Vec<u8>, Vec<Event>)> {
+fn read_hello_ack(tcp: &mut Stream) -> Result<(Vec<u8>, Vec<Event>)> {
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut early = Vec::new();
     let mut skipped = 0usize;
@@ -1451,6 +1501,8 @@ impl Asm {
 }
 
 struct UdpRx {
+    /// Bytes in a fragment, and in one marked VIDEO_F_SMALL.
+    units: (usize, usize),
     /// Region packets were granted: others are dropped.
     regions: bool,
     out: PacketOut,
@@ -1535,6 +1587,7 @@ impl UdpRx {
     ) -> (Self, Receiver<Frame>) {
         let (tx, frames) = channel();
         let rx = UdpRx {
+            units: (MAX_PAYLOAD, SMALL_PAYLOAD),
             regions: false,
             out,
             host,
@@ -1817,6 +1870,38 @@ impl UdpRx {
         }
     }
 
+    /// The same over an engine session, which has a channel for each kind of packet.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn run_engine(mut self, s: crate::engine::Session) {
+        use crate::engine::{Batch, ON_READABLE};
+        use crate::remote::{CH_INPUT, CH_SOUND, CH_VIDEO};
+        raise_thread_priority();
+        self.begin();
+        let mut batch = Batch::new(64);
+        while !self.stop.load(Relaxed) {
+            HB_UDP.store(now_us(), Relaxed);
+            let mut got = 0;
+            // The small ones first: a pong that waited here for the picture would measure that.
+            for ch in [CH_INPUT, CH_SOUND, CH_VIDEO] {
+                match s.recv(ch, &mut batch, Duration::ZERO) {
+                    Ok(n) => got += n,
+                    // The control connection says why it ended.
+                    Err(_) => return,
+                }
+                for p in batch.iter() {
+                    self.handle(p);
+                    if self.tick_now {
+                        self.pulse(now_us());
+                    }
+                }
+            }
+            self.pulse(now_us());
+            if got == 0 {
+                s.wait(ON_READABLE, Duration::from_millis(1));
+            }
+        }
+    }
+
     fn send(&self, pkt: &[u8]) {
         (self.out)(pkt);
     }
@@ -1889,7 +1974,7 @@ impl UdpRx {
         let key = flags & VIDEO_F_KEY != 0;
         let small = flags & VIDEO_F_SMALL != 0;
         let region = flags & VIDEO_F_REGION != 0;
-        let unit = if small { SMALL_PAYLOAD } else { MAX_PAYLOAD };
+        let unit = if small { self.units.1 } else { self.units.0 };
         if count == 0 || idx >= count || payload.len() > unit || (region && (key || !self.regions)) {
             return;
         }
@@ -1901,7 +1986,7 @@ impl UdpRx {
                     hosts.push(self.host);
                 }
             }
-        } else if payload.len() == MAX_PAYLOAD {
+        } else if payload.len() == self.units.0 {
             self.big_lost_us = 0;
         }
         if let Some(n) = self.next {

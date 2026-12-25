@@ -24,6 +24,7 @@
 //! Browsing: the viewer lists the host's folders (`list_dir`; the host answers with what its
 //! `Browse` allows) and has what the person picks sent into its Downloads (`download`).
 
+use crate::link::Stream;
 use crate::net::{now_us, read_msg, write_msg};
 use crate::proto::*;
 use serde_json::{json, Value};
@@ -458,9 +459,9 @@ pub enum PasteStart {
 }
 
 struct Inner {
-    w: Mutex<TcpStream>,
-    /// The same socket, to shut it down without waiting for a write in progress.
-    sock: TcpStream,
+    w: Mutex<Stream>,
+    /// The same connection, to shut it down without waiting for a write in progress.
+    sock: Stream,
     out: Mutex<Outbox>,
     out_cv: Condvar,
     closed: AtomicBool,
@@ -492,7 +493,7 @@ struct Inner {
 impl Inner {
     fn send(&self, ty: u8, payload: &[u8]) -> bool {
         let mut s = self.w.lock().unwrap();
-        write_msg(&mut s, ty, payload).is_ok()
+        write_msg(&mut *s, ty, payload).is_ok()
     }
 
     /// Sends from a thread that must not wait for the socket (the receive loop, a UI thread):
@@ -651,8 +652,19 @@ impl FileLink {
     /// Viewer side: opens the file connection for the session with `token`.
     pub fn connect(addr: SocketAddr, token: u32, dest: DestFn, ev: EventFn) -> anyhow::Result<FileLink> {
         use anyhow::{bail, Context};
-        let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).context("无法连接被控端")?;
-        let _ = s.set_nodelay(true);
+        // A session through FastPeer has no address: the connection is one more channel of it.
+        #[cfg(not(target_arch = "wasm32"))]
+        let engine = addr.ip().is_unspecified().then(|| crate::remote::file_stream(token));
+        #[cfg(target_arch = "wasm32")]
+        let engine: Option<Option<Stream>> = None;
+        let mut s: Stream = match engine {
+            Some(s) => s.context("会话已结束")?.into(),
+            None => {
+                let s = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).context("无法连接被控端")?;
+                let _ = s.set_nodelay(true);
+                s.into()
+            }
+        };
         write_msg(&mut s, FILE_HELLO, &token.to_le_bytes())?;
         s.set_read_timeout(Some(Duration::from_secs(5)))?;
         match read_msg(&mut s) {
@@ -672,19 +684,23 @@ impl FileLink {
     }
 
     /// Host side, once the token checked out: replies to FILE_HELLO and starts the link.
-    pub fn accept(mut s: TcpStream, dest: DestFn, ev: EventFn) -> anyhow::Result<FileLink> {
-        let _ = s.set_nodelay(true);
+    pub fn accept(s: impl Into<Stream>, dest: DestFn, ev: EventFn) -> anyhow::Result<FileLink> {
+        let mut s = s.into();
+        if let Some(tcp) = s.tcp() {
+            let _ = tcp.set_nodelay(true);
+        }
         write_msg(&mut s, FILE_HELLO, &[0])?;
         Ok(Self::start(s, dest, ev)?)
     }
 
     /// Host side: the token did not match the current session.
-    pub fn reject(mut s: TcpStream) {
+    pub fn reject(s: impl Into<Stream>) {
+        let mut s = s.into();
         let _ = write_msg(&mut s, FILE_HELLO, &[1]);
         let _ = s.shutdown(Shutdown::Both);
     }
 
-    fn start(s: TcpStream, dest: DestFn, ev: EventFn) -> io::Result<FileLink> {
+    fn start(s: Stream, dest: DestFn, ev: EventFn) -> io::Result<FileLink> {
         // A copied picture moves like a file, but as part of copy-paste: nothing to show for it.
         let ev: EventFn = Arc::new(move |e: FileEvent| {
             if !e.is_clip_image() {
@@ -693,7 +709,9 @@ impl FileLink {
         });
         // Both ends send (files go both ways), so both cap what is on its way.
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = socket2::SockRef::from(&s).set_send_buffer_size(FILE_SNDBUF);
+        if let Some(tcp) = s.tcp() {
+            let _ = socket2::SockRef::from(tcp).set_send_buffer_size(FILE_SNDBUF);
+        }
         let (rd, sock) = (s.try_clone()?, s.try_clone()?);
         let inner = Arc::new(Inner {
             w: Mutex::new(s),
@@ -1401,7 +1419,7 @@ fn fetched(link: &Inner, purpose: Purpose, r: Result<Vec<PathBuf>, String>) {
     }
 }
 
-fn recv_loop(link: &Arc<Inner>, mut rd: TcpStream, dest: DestFn, ev: EventFn) {
+fn recv_loop(link: &Arc<Inner>, mut rd: Stream, dest: DestFn, ev: EventFn) {
     let mut inc: Option<Incoming> = None;
     let mut stream: Option<StreamIn> = None;
     let why = loop {

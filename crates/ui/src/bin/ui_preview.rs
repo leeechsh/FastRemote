@@ -189,6 +189,67 @@ fn main() {
     }
     cx.update(|cx| state.update(cx, |s, _| s.log_export = uulan_ui::LogExport::Idle));
 
+    // 远程连接: pairing at both ends (the cards on top), the login, and the paired devices.
+    {
+        use uulan_core::remote::{Book, HostState, PairRequest, PairStep, Paired, Status};
+        let device = |key: &str, node: &str, name: &str| Paired { key: key.into(), node: node.into(), name: name.into(), added: 0 };
+        let online = Status { running: true, online: true, error: None };
+        let host = HostState {
+            node: "DESKTOP-PC-1a2b".into(),
+            login: online.clone(),
+            request: Some(PairRequest { id: 1, node: "MacBook-Air-77f0".into(), name: "小林的 MacBook Air".into(), code: "482915".into() }),
+            viewers: vec![device("b", "Studio-Mac-90ab", "studio-mac")],
+        };
+        let book = Book { node: "DESKTOP-PC-1a2b".into(), allow: true, hosts: vec![device("a", "Office-PC-3c4d", "")], viewers: Vec::new() };
+        let view = uulan_ui::RemoteView { available: true, gateway: Some("vpn.example.com".into()), book, login: Status::default(), host };
+        let states: [(Page, &str, bool, Option<PairStep>); 6] = [
+            (Page::Host, "request", true, None),
+            (Page::Host, "host-remote", false, None),
+            (Page::Settings, "settings-remote", false, None),
+            (Page::Devices, "pair-calling", false, Some(PairStep::Calling)),
+            (Page::Devices, "pair-code", false, Some(PairStep::TypeCode(1))),
+            (Page::Devices, "pair-waiting", false, Some(PairStep::Waiting)),
+        ];
+        let (tall, _) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds { origin: Default::default(), size: size(px(1000.), px(1900.)) })),
+                        focus: false,
+                        show: false,
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| cx.new(|cx| MainView::new(state.clone(), window, cx)),
+                )
+            })
+            .expect("open window");
+        for (page, name, asked, step) in states {
+            cx.update(|cx| {
+                state.update(cx, |s, cx| {
+                    s.page = page;
+                    s.host_on = true;
+                    s.remote = view.clone();
+                    if !asked {
+                        s.remote.host.request = None;
+                    }
+                    s.pairing = None;
+                    if let Some(step) = step {
+                        s.show_pairing("Office-PC-3c4d", step);
+                    }
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            cx.update_window(tall, |_, window, cx| window.render_frame(cx)).unwrap();
+            let path = format!("{out}/ui-{name}-dark.png");
+            cx.capture_screenshot(tall).expect("offscreen rendering").save(&path).expect("save png");
+            println!("{path}");
+        }
+        cx.update_window(tall, |_, window, _| window.remove_window()).unwrap();
+        cx.update(|cx| state.update(cx, |s, _| (s.remote, s.pairing) = Default::default()));
+    }
+
     // 检查更新 found a newer version: the banner on top of 设备, the dot on 关于 and its row.
     let found = uulan_core::update::Update {
         version: "0.5.0".into(),

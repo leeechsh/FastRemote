@@ -14,13 +14,14 @@ use crate::stream::{effective_kbps, hidden_kbps, sharp_pointer_scale, Geometry, 
 use crate::telemetry::{TelemetryDelta, TelemetryInbox};
 use crate::telemetry_log::{self, TelemetryLog};
 use serde_json::json;
-use crate::udp::{Handlers, Udp};
+use crate::udp::{Caller, Handlers, Udp};
 use crate::{log, reason};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
+use uulan_core::link::Stream;
 use uulan_core::files::{ClipFiles, Dir, EventFn, FileEvent, FileLink, Purpose, Shelf};
 use uulan_core::net::{now_us, read_msg, write_msg};
 use uulan_core::proto::*;
@@ -74,7 +75,7 @@ enum Cmd {
 /// The session as the platform's adapters reach it: messages to the viewer and events.
 pub struct SessionLink {
     token: u32,
-    tcp: Mutex<TcpStream>,
+    tcp: Mutex<Stream>,
     /// The viewer behind a tunnel (`Server::tunnel`): its address, and a socket on the way there.
     behind: Option<(SocketAddr, UdpSocket)>,
     hello_sent: AtomicBool,
@@ -93,7 +94,7 @@ pub struct SessionLink {
 }
 
 impl SessionLink {
-    pub(crate) fn new(tcp: TcpStream, token: u32, behind: Option<SocketAddr>) -> Arc<Self> {
+    pub(crate) fn new(tcp: Stream, token: u32, behind: Option<SocketAddr>) -> Arc<Self> {
         Arc::new(SessionLink {
             token,
             tcp: Mutex::new(tcp),
@@ -131,9 +132,9 @@ impl SessionLink {
         let display_w = self.pointer_display_w.load(Relaxed);
         let mut s = self.tcp.lock().unwrap();
         if ty == T_CURSOR_SHAPE && display_w != 0 {
-            return write_msg(&mut s, ty, &[payload, &display_w.to_le_bytes()].concat()).is_ok();
+            return write_msg(&mut *s, ty, &[payload, &display_w.to_le_bytes()].concat()).is_ok();
         }
-        write_msg(&mut s, ty, payload).is_ok()
+        write_msg(&mut *s, ty, payload).is_ok()
     }
 
     /// The pointer's pixels per display pixel: the stream's, or more for a viewer that asked.
@@ -226,21 +227,21 @@ impl SessionLink {
         self.send(T_CHROMA, &[on as u8]);
     }
 
-    /// The viewer's address.
+    /// The viewer's address. None: it came through FastPeer.
     pub fn peer(&self) -> Option<SocketAddr> {
         match &self.behind {
             Some((viewer, _)) => Some(*viewer),
-            None => self.tcp.lock().unwrap().peer_addr().ok(),
+            None => self.tcp.lock().unwrap().tcp()?.peer_addr().ok(),
         }
     }
 
-    /// A socket connected to the viewer, for the platform to look at its interface.
+    /// A socket connected to the viewer, for the platform to look at its interface. -1: there is none.
     #[cfg(unix)]
     pub fn raw_fd(&self) -> i32 {
         use std::os::fd::AsRawFd;
         match &self.behind {
             Some((_, s)) => s.as_raw_fd(),
-            None => self.tcp.lock().unwrap().as_raw_fd(),
+            None => self.tcp.lock().unwrap().tcp().map_or(-1, |s| s.as_raw_fd()),
         }
     }
 
@@ -271,7 +272,7 @@ impl SessionLink {
 
 pub struct Session {
     pub link: Arc<SessionLink>,
-    pub(crate) ip: Ipv4Addr,
+    pub(crate) caller: Caller,
     host: Arc<dyn Host>,
     server: Weak<Server>,
     udp: Arc<Udp>,
@@ -687,7 +688,7 @@ impl Session {
 }
 
 /// A connection while the host takes none: read the viewer's Hello, then say why.
-pub(crate) fn refuse_off(mut stream: TcpStream, why: &str) {
+pub(crate) fn refuse_off(mut stream: Stream, why: &str) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     if let Ok((T_HELLO, _)) = read_msg(&mut stream) {
         let _ = write_msg(&mut stream, T_HELLO_ACK, &hello::refusal(3, why));
@@ -710,8 +711,8 @@ fn random_token() -> u32 {
     (h.finish() as u32).max(1)
 }
 
-/// One control connection, from its first message to its end.
-pub(crate) fn run(server: Arc<Server>, stream: TcpStream) {
+/// One TCP connection, from its first message to its end.
+pub(crate) fn run_tcp(server: Arc<Server>, stream: TcpStream) {
     let Ok(peer) = stream.peer_addr() else { return };
     let IpAddr::V4(ip) = peer.ip() else { return };
     let _ = stream.set_nodelay(true);
@@ -722,19 +723,24 @@ pub(crate) fn run(server: Arc<Server>, stream: TcpStream) {
         None => ip.to_string(),
     };
     log(format!("TCP connection from {peer}{}", behind.map(|v| format!(", a web page at {v}")).unwrap_or_default()));
+    run(server, stream.into(), Caller::Lan(ip), viewer, behind);
+}
+
+/// A control connection (or, over TCP, a file connection) from `caller`, `viewer` for people.
+pub(crate) fn run(server: Arc<Server>, stream: Stream, caller: Caller, viewer: String, behind: Option<SocketAddr>) {
     let Ok(mut rd) = stream.try_clone() else { return };
     let _ = rd.set_read_timeout(Some(Duration::from_secs(10)));
     let Ok((ty, body)) = read_msg(&mut rd) else { return };
     let _ = rd.set_read_timeout(None);
     if ty == FILE_HELLO {
-        return files_connect(&server, stream, ip, &body);
+        return files_connect(&server, stream, &caller, &body);
     }
     if ty != T_HELLO {
         return;
     }
     let host = server.host.clone();
     let who = host.who();
-    let refuse = |rd: &mut TcpStream, status: u8, why: &str| {
+    let refuse = |rd: &mut Stream, status: u8, why: &str| {
         let _ = write_msg(rd, T_HELLO_ACK, &hello::refusal(status, why));
     };
     let hello = match Hello::parse(&body) {
@@ -765,7 +771,7 @@ pub(crate) fn run(server: Arc<Server>, stream: TcpStream) {
     let link = SessionLink::new(stream, token, behind);
     let session = Arc::new(Session {
         link: link.clone(),
-        ip,
+        caller: caller.clone(),
         host: host.clone(),
         server: Arc::downgrade(&server),
         udp: server.udp.clone(),
@@ -818,7 +824,7 @@ pub(crate) fn run(server: Arc<Server>, stream: TcpStream) {
         let (l, s) = (Arc::downgrade(&link), Arc::downgrade(&session));
         server.udp.begin_session(
             token,
-            ip,
+            caller,
             telemetry,
             Handlers {
                 mouse_move: Box::new(move |x, y| {
@@ -1455,15 +1461,15 @@ pub fn reason_name(r: u8) -> &'static str {
 }
 
 /// The viewer's file connection (FILE_HELLO with the current session's token, from its address).
-fn files_connect(server: &Server, stream: TcpStream, ip: Ipv4Addr, body: &[u8]) {
+pub(crate) fn files_connect(server: &Server, stream: Stream, caller: &Caller, body: &[u8]) {
     let token = FileLink::hello_token(body);
     let (Some(files), Some(s)) = (
         server.host.files(),
         server.current().filter(|s| {
-            Some(s.link.token) == token && s.ip == ip && s.started.load(Relaxed) && !s.stopped.load(Relaxed)
+            Some(s.link.token) == token && s.caller == *caller && s.started.load(Relaxed) && !s.stopped.load(Relaxed)
         }),
     ) else {
-        log(format!("file connection from {ip} refused: no such session"));
+        log(format!("file connection from {caller} refused: no such session"));
         return FileLink::reject(stream);
     };
     let weak = Arc::downgrade(&s);
@@ -1504,7 +1510,7 @@ fn files_connect(server: &Server, stream: TcpStream, ip: Ipv4Addr, body: &[u8]) 
     });
     match FileLink::accept(stream, dest, ev) {
         Ok(link) => {
-            log(format!("file connection from {ip}"));
+            log(format!("file connection from {caller}"));
             link.set_shelf(s.shelf.clone());
             link.set_browse(files.browse());
             if let Some(old) = s.files.lock().unwrap().replace(link) {
@@ -1517,7 +1523,7 @@ fn files_connect(server: &Server, stream: TcpStream, ip: Ipv4Addr, body: &[u8]) 
                 }
             }
         }
-        Err(e) => log(format!("file connection from {ip}: {e:#}")),
+        Err(e) => log(format!("file connection from {caller}: {e:#}")),
     }
 }
 

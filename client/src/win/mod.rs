@@ -742,9 +742,23 @@ pub fn error_box(msg: &str) {
 
 /// Command-line mode in a GUI-subsystem exe: print to the console we were started from.
 pub fn attach_console() {
-    use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+    use windows::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_DISK, FILE_TYPE_PIPE};
+    use windows::Win32::System::Console::{
+        AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
     unsafe {
+        // Attaching points all three at the console, also those the caller sent to a file or a pipe
+        // (`FastRemote --remote list > file`, or over SSH).
+        let given = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|which| {
+            let h = GetStdHandle(which).ok().filter(|h| !h.is_invalid());
+            (which, h.filter(|h| matches!(GetFileType(*h), FILE_TYPE_DISK | FILE_TYPE_PIPE)))
+        });
         let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        for (which, h) in given {
+            if let Some(h) = h {
+                let _ = SetStdHandle(which, h);
+            }
+        }
     }
 }
 

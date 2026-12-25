@@ -18,6 +18,8 @@
 #     login keychain, and not added to the keychain search list)
 #   the first "Apple Development" or "Developer ID Application" identity in the keychain
 #   ad-hoc: changes with every build, so the app has to be allowed again after each one
+# $FASTREMOTE_ENGINE_LIB: FastPeer's libfastp2p.dylib, for remote connections. Without it the app
+# has none, and shows nothing of them.
 # $UULAN_BUNDLE_ID overrides the bundle id (io.github.leeechsh.fastremote).
 set -eu
 ROOT=${0:A:h:h}
@@ -77,10 +79,18 @@ fi
 if [[ -z $id ]]; then
   id=$(security find-identity -v -p codesigning | awk '/"(Apple Development|Developer ID Application):/ {print $2; exit}')
 fi
+engine=
+if [[ -n ${FASTREMOTE_ENGINE_LIB:-} ]]; then
+  engine=$tmp/Contents/Frameworks/libfastp2p.dylib
+  mkdir -p ${engine:h}
+  cp -L $FASTREMOTE_ENGINE_LIB $engine
+fi
 if [[ -n $id ]]; then
+  if [[ -n $engine ]]; then codesign --force --sign "$id" $kc_args --timestamp=none $engine; fi
   codesign --force --sign "$id" $kc_args --timestamp=none $tmp
   how="signed ($(codesign -dvv $tmp 2>&1 | sed -n 's/^Authority=\([^:]*\).*/\1/p' | head -1))"
 else
+  if [[ -n $engine ]]; then codesign --force --sign - $engine; fi
   codesign --force --sign - $tmp
   how="ad-hoc signed: Screen Recording / Accessibility must be allowed again after each update"
 fi

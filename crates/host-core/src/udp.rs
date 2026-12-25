@@ -1,13 +1,16 @@
 //! The host's UDP side, written once: video/audio out (paced, with a NACK history), mouse, NACK,
 //! ping and telemetry in. Only packets carrying the current session token *and* coming from the
-//! TCP-authenticated peer IP are accepted.
+//! TCP-authenticated peer IP are accepted. A viewer that came through FastPeer sends and gets the
+//! same packets over its engine session instead of the socket.
 
 use crate::log;
 use crate::stats::{StageSampler, StageSummary};
 use crate::telemetry::ClientTelemetry;
 use anyhow::{Context, Result};
+use uulan_core::engine::{self, Session, ON_WRITABLE};
 use uulan_core::net::now_us;
 use uulan_core::proto::*;
+use uulan_core::remote::{CH_INPUT, CH_SOUND, CH_VIDEO};
 use std::collections::{HashMap, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::rc::Rc;
@@ -36,11 +39,64 @@ pub struct Handlers {
     pub telemetry: Box<dyn Fn(ClientTelemetry) + Send + Sync>,
 }
 
+/// Who a session is with: the viewer's address on the local network, or its engine session, which
+/// has proven its device key.
+#[derive(Clone)]
+pub enum Caller {
+    Lan(Ipv4Addr),
+    Engine(Session),
+}
+
+impl PartialEq for Caller {
+    fn eq(&self, other: &Caller) -> bool {
+        match (self, other) {
+            (Caller::Lan(a), Caller::Lan(b)) => a == b,
+            (Caller::Engine(a), Caller::Engine(b)) => a.same(b),
+            _ => false,
+        }
+    }
+}
+
+impl std::fmt::Display for Caller {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Caller::Lan(ip) => ip.fmt(f),
+            Caller::Engine(s) => write!(f, "{}{}", uulan_core::remote::SCHEME, s.info().peer_node),
+        }
+    }
+}
+
+/// Where packets go to and come from.
+#[derive(Clone)]
+pub(crate) enum Way {
+    Udp(SocketAddr),
+    Engine(Session),
+}
+
+impl Way {
+    /// Whether this is a way to `c`.
+    fn is(&self, c: &Caller) -> bool {
+        match (self, c) {
+            (Way::Udp(SocketAddr::V4(a)), Caller::Lan(ip)) => a.ip() == ip,
+            (Way::Engine(a), Caller::Engine(b)) => a.same(b),
+            _ => false,
+        }
+    }
+
+    fn same(&self, other: &Way) -> bool {
+        match (self, other) {
+            (Way::Udp(a), Way::Udp(b)) => a == b,
+            (Way::Engine(a), Way::Engine(b)) => a.same(b),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Peer {
     token: u32,
-    allowed: Option<Ipv4Addr>,
-    addr: Option<SocketAddr>,
+    allowed: Option<Caller>,
+    addr: Option<Way>,
     telemetry: bool,
     last_mouse_seq: u32,
     /// When the last packet of this session arrived (now_us).
@@ -124,6 +180,8 @@ pub struct Udp {
     audio_seq: AtomicU64,
     /// The session's viewer asked for small video packets (T_SMALL_PACKETS).
     small: AtomicBool,
+    /// An engine session's queue: the most that waited there since the last look (`take_queue_peak`).
+    queue_peak: AtomicU64,
     /// `close`d: the threads end (tests; a real host keeps its socket for the process).
     closed: AtomicBool,
     pub stats: Stats,
@@ -181,6 +239,7 @@ impl Udp {
             rtt_us: AtomicU64::new(0),
             audio_seq: AtomicU64::new(0),
             small: AtomicBool::new(false),
+            queue_peak: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             stats: Stats::default(),
             samplers: Mutex::new(Samplers::default()),
@@ -217,12 +276,12 @@ impl Udp {
         }
     }
 
-    pub fn begin_session(&self, token: u32, ip: Ipv4Addr, telemetry: bool, h: Handlers) {
+    pub fn begin_session(&self, token: u32, caller: Caller, telemetry: bool, h: Handlers) {
         {
             let mut p = self.peer.write().unwrap();
             *p = Peer {
                 token,
-                allowed: Some(ip),
+                allowed: Some(caller),
                 addr: None,
                 telemetry,
                 last_mouse_seq: 0,
@@ -305,8 +364,22 @@ impl Udp {
     /// How long the video bytes still waiting to be sent take at the current pacing rate. The Mac
     /// encoders hold new captures while it is over [`BACKLOG_HOLD_US`].
     pub fn backlog_us(&self) -> u64 {
-        let b = self.backlog.load(Relaxed).max(0) as u64;
-        b * 8 / self.pace_mbps.load(Relaxed).max(20)
+        let mut b = self.backlog.load(Relaxed).max(0) as u64;
+        let mut mbps = self.pace_mbps.load(Relaxed).max(20);
+        if let (Some(Way::Engine(s)), _) = self.target() {
+            b += s.channel_stats(CH_VIDEO).send_queued as u64;
+            let st = s.stats();
+            // Data waits for the path: what arrived lately is what it takes.
+            if st.send_waiting_percent >= 50 && st.delivery_rate_bps > 0 {
+                mbps = mbps.min((st.delivery_rate_bps / 1_000_000).max(1));
+            }
+        }
+        b * 8 / mbps
+    }
+
+    /// The most video that waited in the engine session since the last call, in bytes.
+    pub fn take_queue_peak(&self) -> u64 {
+        self.queue_peak.swap(0, Relaxed)
     }
 
     /// One encoded access unit; `token` is captured by the caller so frames never leak across sessions.
@@ -325,6 +398,17 @@ impl Udp {
     pub fn send_audio(&self, pcm: &[i16], channels: u8, rate: u32, capture_us: u64, token: u32) {
         if channels == 0 || token == 0 {
             return;
+        }
+        // One datagram each: an engine's holds less than what the platforms capture at once.
+        if matches!(self.peer.read().unwrap().allowed, Some(Caller::Engine(_))) {
+            let most = (engine::DATAGRAM_MAX - 32) / 2 / channels as usize;
+            if pcm.len() > most * channels as usize {
+                for (i, part) in pcm.chunks(most * channels as usize).enumerate() {
+                    let later = (i * most) as u64 * 1_000_000 / rate.max(1) as u64;
+                    self.send_audio(part, channels, rate, capture_us + later, token);
+                }
+                return;
+            }
         }
         let seq = self.audio_seq.fetch_add(1, Relaxed) as u32 + 1;
         let mut w = Writer::with_capacity(32 + pcm.len() * 2);
@@ -358,18 +442,30 @@ impl Udp {
             }
             let recv_us = now_us();
             if n >= 8 {
-                self.handle(&buf[..n], from, recv_us);
+                self.handle(&buf[..n], &Way::Udp(from), recv_us);
             }
         }
     }
 
-    fn handle(&self, p: &[u8], from: SocketAddr, recv_us: u64) {
+    /// Takes the packets of an engine session until it ends.
+    pub fn serve_engine(&self, s: &Session) {
+        raise_priority();
+        let mut batch = engine::Batch::new(32);
+        let from = Way::Engine(s.clone());
+        while s.recv(CH_INPUT, &mut batch, Duration::from_millis(500)).is_ok() {
+            let recv_us = now_us();
+            for p in batch.iter() {
+                self.handle(p, &from, recv_us);
+            }
+        }
+    }
+
+    fn handle(&self, p: &[u8], from: &Way, recv_us: u64) {
         let mut r = Reader::new(p);
         let (Some(MAGIC), Some(ty), Some(_), Some(tok)) = (r.u16(), r.u8(), r.u8(), r.u32()) else { return };
-        let SocketAddr::V4(from4) = from else { return };
         let (cur, telem, handlers) = {
             let mut pr = self.peer.write().unwrap();
-            if pr.token == 0 || tok != pr.token || pr.allowed != Some(*from4.ip()) {
+            if pr.token == 0 || tok != pr.token || !pr.allowed.as_ref().is_some_and(|c| from.is(c)) {
                 return;
             }
             pr.last_rx_us = recv_us;
@@ -379,12 +475,15 @@ impl Udp {
             U_HELLO => {
                 let is_new = {
                     let mut pr = self.peer.write().unwrap();
-                    let new = pr.addr != Some(from);
-                    pr.addr = Some(from);
+                    let new = !pr.addr.as_ref().is_some_and(|a| a.same(from));
+                    pr.addr = Some(from.clone());
                     new
                 };
                 if is_new {
-                    log(format!("client UDP endpoint {from}"));
+                    match from {
+                        Way::Udp(a) => log(format!("client UDP endpoint {a}")),
+                        Way::Engine(_) => log("client ready for video over FastPeer"),
+                    }
                     if let Some(h) = handlers {
                         (h.ready)();
                     }
@@ -440,7 +539,7 @@ impl Udp {
                     w.u64(recv_us);
                 }
                 w.u64(now_us());
-                let _ = self.sock.send_to(&w.0, from);
+                self.send_raw(&w.0, from);
             }
             U_TELEMETRY if telem => {
                 if let (Some(t), Some(h)) = (ClientTelemetry::parse(&p[8..]), handlers) {
@@ -460,12 +559,27 @@ impl Udp {
         self.cv.notify_one();
     }
 
-    fn target(&self) -> (Option<SocketAddr>, u32) {
+    fn target(&self) -> (Option<Way>, u32) {
         let p = self.peer.read().unwrap();
-        (p.addr, p.token)
+        (p.addr.clone(), p.token)
     }
 
-    fn send_raw(&self, pkt: &[u8], to: SocketAddr) {
+    /// One packet, now or not at all.
+    fn send_raw(&self, pkt: &[u8], to: &Way) {
+        let to = match to {
+            Way::Udp(a) => a,
+            Way::Engine(s) => {
+                let ch = match pkt[2] {
+                    U_VIDEO | U_HEARTBEAT => CH_VIDEO,
+                    U_AUDIO => CH_SOUND,
+                    _ => CH_INPUT,
+                };
+                if s.send(ch, pkt, &[]).is_err() {
+                    self.stats.send_errors.fetch_add(1, Relaxed);
+                }
+                return;
+            }
+        };
         for attempt in 0..4 {
             match self.sock.send_to(pkt, to) {
                 Ok(_) => return,
@@ -515,8 +629,10 @@ struct Entry {
     frame_id: u32,
     token: u32,
     count: usize,
-    /// Bytes per fragment: MAX_PAYLOAD or SMALL_PAYLOAD.
+    /// Bytes per fragment.
     unit: usize,
+    /// VIDEO_F_SMALL, if the unit is the smaller one of the two.
+    small: u8,
     sent: Cell<usize>,
     /// When each fragment was last retransmitted (now_us, 0 = never).
     rtx_at: Vec<Cell<u64>>,
@@ -535,7 +651,16 @@ struct Sender {
     pace_next: Option<Instant>,
     mbps: u64,
     scratch: Vec<u8>,
+    /// The path fell behind (an engine session): frames are left out until a keyframe comes.
+    /// When one was last asked for.
+    skipping: Option<Instant>,
 }
+
+/// A frame that waited longer than this for an engine session is not worth sending any more: it
+/// and those after it would only arrive later and later.
+const STALE_US: u64 = 300_000;
+/// How long a fragment waits for room in an engine session. The path has broken down then.
+const STUCK: Duration = Duration::from_millis(500);
 
 impl Sender {
     fn new(udp: Arc<Udp>) -> Self {
@@ -550,6 +675,7 @@ impl Sender {
             pace_next: None,
             mbps: DEFAULT_PACE_MBPS,
             scratch: vec![0u8; VIDEO_HEADER + MAX_PAYLOAD],
+            skipping: None,
         }
     }
 
@@ -567,6 +693,7 @@ impl Sender {
                     self.last_frame_id = 0;
                     self.last_send = None;
                     self.pace_next = None;
+                    self.skipping = None;
                 }
                 has_high = q.has_high();
                 if !has_high {
@@ -632,14 +759,14 @@ impl Sender {
         }
     }
 
-    fn send_fragment(&mut self, e: &Entry, idx: usize, to: SocketAddr) -> usize {
+    fn send_fragment(&mut self, e: &Entry, idx: usize, to: &Way) -> usize {
         let start = idx * e.unit;
         let end = (start + e.unit).min(e.data.len());
         let n = end.saturating_sub(start);
         let s = &mut self.scratch;
         s[0..2].copy_from_slice(&MAGIC.to_le_bytes());
         s[2] = U_VIDEO;
-        s[3] = e.flags | if e.unit == SMALL_PAYLOAD { VIDEO_F_SMALL } else { 0 };
+        s[3] = e.flags | e.small;
         s[4..8].copy_from_slice(&e.token.to_le_bytes());
         s[8..12].copy_from_slice(&e.frame_id.to_le_bytes());
         s[12..14].copy_from_slice(&(idx as u16).to_le_bytes());
@@ -648,20 +775,43 @@ impl Sender {
         s[VIDEO_HEADER..VIDEO_HEADER + n].copy_from_slice(&e.data[start..end]);
         let len = VIDEO_HEADER + n;
         let pkt = std::mem::take(&mut self.scratch);
-        self.udp.send_raw(&pkt[..len], to);
+        match to {
+            Way::Udp(_) => self.udp.send_raw(&pkt[..len], to),
+            Way::Engine(s) => self.send_waiting(s, &pkt[..len], to),
+        }
         self.scratch = pkt;
         len
     }
 
-    fn drain_high(&mut self) {
-        let (nacks, audio, audio_nacks) = {
-            let mut q = self.udp.q.lock().unwrap();
-            (std::mem::take(&mut q.nacks), std::mem::take(&mut q.audio), std::mem::take(&mut q.audio_nacks))
-        };
-        let (Some(to), cur) = self.udp.target() else { return };
-        if cur == 0 {
-            return;
+    /// A video packet, once the engine session has room for it. The kernel does the same for a
+    /// socket: what the path doesn't take has to be noticed here, where frames can be left out.
+    fn send_waiting(&mut self, s: &Session, pkt: &[u8], to: &Way) {
+        let mut since = None;
+        loop {
+            match s.send(CH_VIDEO, pkt, &[]) {
+                Ok(()) => return,
+                Err(engine::EAGAIN) => {
+                    let since = *since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= STUCK || self.udp.target().1 == 0 {
+                        break;
+                    }
+                    // The sound has a queue of its own there.
+                    self.send_sound(to);
+                    s.wait(ON_WRITABLE, Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
         }
+        self.udp.stats.send_errors.fetch_add(1, Relaxed);
+    }
+
+    /// New sound packets, and those asked for again.
+    fn send_sound(&mut self, to: &Way) {
+        let (audio, audio_nacks) = {
+            let mut q = self.udp.q.lock().unwrap();
+            (std::mem::take(&mut q.audio), std::mem::take(&mut q.audio_nacks))
+        };
+        let cur = self.udp.target().1;
         for (seq, tok) in audio_nacks {
             if let Some((_, pkt)) = self.sound.iter().find(|(s, _)| *s == seq && tok == cur) {
                 self.udp.send_raw(pkt, to);
@@ -676,6 +826,20 @@ impl Sender {
                 self.sound.push_back((seq, pkt));
             }
         }
+    }
+
+    fn drain_high(&mut self) {
+        let nacks = std::mem::take(&mut self.udp.q.lock().unwrap().nacks);
+        let (Some(to), cur) = self.udp.target() else {
+            let mut q = self.udp.q.lock().unwrap();
+            q.audio.clear();
+            q.audio_nacks.clear();
+            return;
+        };
+        if cur == 0 {
+            return;
+        }
+        self.send_sound(&to);
         let mut retrans = 0u64;
         let mut deduped = 0u64;
         let now = now_us();
@@ -706,7 +870,7 @@ impl Sender {
                     if !fresh(&e, i, &mut deduped) {
                         continue;
                     }
-                    let len = self.send_fragment(&e, i, to);
+                    let len = self.send_fragment(&e, i, &to);
                     retrans += 1;
                     self.charge(len + 42, limit > 4);
                 }
@@ -714,7 +878,7 @@ impl Sender {
                 let pace = idx.len() > 4;
                 for i in idx {
                     if (i as usize) < limit && fresh(&e, i as usize, &mut deduped) {
-                        let len = self.send_fragment(&e, i as usize, to);
+                        let len = self.send_fragment(&e, i as usize, &to);
                         retrans += 1;
                         self.charge(len + 42, pace);
                     }
@@ -729,6 +893,33 @@ impl Sender {
         }
     }
 
+    /// Whether a frame isn't sent because the engine session fell too far behind.
+    fn leave_out(&mut self, job: &VideoJob, s: &Session) -> bool {
+        self.udp.queue_peak.fetch_max(s.channel_stats(CH_VIDEO).send_queued as u64, Relaxed);
+        if job.flags & VIDEO_F_KEY != 0 {
+            self.skipping = None;
+            return false;
+        }
+        let waited = match job.encode_done_us {
+            0 => 0,
+            t => now_us().saturating_sub(t),
+        };
+        if self.skipping.is_none() && waited < STALE_US {
+            return false;
+        }
+        if self.skipping.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+            if self.skipping.is_none() {
+                log(format!("the path is {} ms behind: leaving frames out until a keyframe", waited / 1000));
+            }
+            self.skipping = Some(Instant::now());
+            let h = self.udp.peer.read().unwrap().handlers.clone();
+            if let Some(h) = h {
+                (h.ready)();
+            }
+        }
+        true
+    }
+
     fn process_video(&mut self, job: VideoJob) {
         let total = job.data.len() as i64;
         let (to, cur) = self.udp.target();
@@ -736,7 +927,21 @@ impl Sender {
             self.udp.backlog.fetch_sub(total, Relaxed);
             return;
         };
-        let unit = if self.udp.small.load(Relaxed) { SMALL_PAYLOAD } else { MAX_PAYLOAD };
+        let (unit, small) = match &to {
+            Way::Engine(s) => {
+                if self.leave_out(&job, s) {
+                    self.udp.backlog.fetch_sub(total, Relaxed);
+                    return;
+                }
+                // What the path takes in one piece may change with the path: looked up per frame.
+                match s.stats().datagram_efficient as usize {
+                    n if n >= VIDEO_HEADER + ENGINE_PAYLOAD => (ENGINE_PAYLOAD, 0),
+                    _ => (ENGINE_SMALL_PAYLOAD, VIDEO_F_SMALL),
+                }
+            }
+            Way::Udp(_) if self.udp.small.load(Relaxed) => (SMALL_PAYLOAD, VIDEO_F_SMALL),
+            Way::Udp(_) => (MAX_PAYLOAD, 0),
+        };
         let count = job.data.len().div_ceil(unit).max(1);
         if count > u16::MAX as usize {
             self.udp.backlog.fetch_sub(total, Relaxed);
@@ -752,6 +957,7 @@ impl Sender {
             token: job.token,
             count,
             unit,
+            small,
             sent: Cell::new(0),
             rtx_at: vec![Cell::new(0); count],
         });
@@ -766,7 +972,7 @@ impl Sender {
         let paced = count > 16;
         let mut unsent = total;
         for i in 0..count {
-            let len = self.send_fragment(&e, i, to);
+            let len = self.send_fragment(&e, i, &to);
             e.sent.set(i + 1);
             let payload = (len - VIDEO_HEADER) as i64;
             unsent -= payload;
@@ -817,7 +1023,7 @@ impl Sender {
         }
         let mut w = Writer::with_capacity(12);
         w.udp_header(U_HEARTBEAT, 0, cur).u32(self.last_frame_id);
-        self.udp.send_raw(&w.0, to);
+        self.udp.send_raw(&w.0, &to);
     }
 }
 
@@ -836,7 +1042,7 @@ mod tests {
             mouse_rel: Box::new(|_, _| {}),
             telemetry: Box::new(|_| {}),
         };
-        udp.begin_session(TOKEN, Ipv4Addr::LOCALHOST, true, handlers);
+        udp.begin_session(TOKEN, Caller::Lan(Ipv4Addr::LOCALHOST), true, handlers);
         let viewer = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
         viewer.connect(("127.0.0.1", udp.port)).unwrap();
         (udp, viewer)

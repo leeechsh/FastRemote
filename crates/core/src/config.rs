@@ -691,10 +691,11 @@ impl Config {
     /// Which saved device a discovered host is (an index into `hosts`): the one with its device
     /// id; else the one at its address that isn't known as another device; else one saved before
     /// hosts had ids, with its name, whose address nobody answers on any more, when no other
-    /// device found here has that name (`found`: everything discovered with it).
+    /// device found here has that name (`found`: everything discovered with it). An entry reached
+    /// through FastPeer is none of them: discovery neither finds nor changes its address.
     pub fn saved_for(&self, f: &Found, found: &[Found]) -> Option<usize> {
         if !f.id.is_empty() {
-            if let Some(i) = self.hosts.iter().position(|h| h.id == f.id && h.port == f.port) {
+            if let Some(i) = self.hosts.iter().position(|h| h.id == f.id && h.port == f.port && node_of(&h.addr).is_none()) {
                 return Some(i);
             }
         }
@@ -713,6 +714,7 @@ impl Config {
         }
         self.hosts.iter().position(|h| {
             h.id.is_empty()
+                && node_of(&h.addr).is_none()
                 && h.name == f.name
                 && h.port == f.port
                 && h.os.is_none_or(|os| os == f.os)
@@ -727,7 +729,7 @@ impl Config {
         let mut changed = false;
         for f in found.iter().filter(|f| !f.id.is_empty()) {
             let addr = f.addr.to_string();
-            if let Some(i) = self.hosts.iter().position(|h| h.id == f.id && h.port == f.port) {
+            if let Some(i) = self.hosts.iter().position(|h| h.id == f.id && h.port == f.port && node_of(&h.addr).is_none()) {
                 let old = self.hosts[i].addr.clone();
                 let still_there = found.iter().any(|x| x.id == f.id && x.port == f.port && x.addr.to_string() == old);
                 if !still_there && old != addr {
@@ -753,7 +755,8 @@ impl Config {
     pub fn remember(&mut self, h: SavedHost, replaces: Option<(&str, u16)>) {
         let same = |x: &SavedHost| {
             let unknown = x.id.is_empty() || h.id.is_empty() || x.id == h.id;
-            (!h.id.is_empty() && x.id == h.id && x.port == h.port)
+            let one_way = node_of(&x.addr).is_some() == node_of(&h.addr).is_some();
+            (!h.id.is_empty() && x.id == h.id && x.port == h.port && one_way)
                 || (x.addr == h.addr && x.port == h.port && unknown)
                 || (replaces == Some((x.addr.as_str(), x.port)) && (x.id.is_empty() || x.id == h.id))
         };
@@ -779,6 +782,15 @@ impl Config {
     }
 }
 
+/// Addresses of computers reached through FastPeer (`remote`) start with this.
+pub const SCHEME: &str = "fastpeer:";
+
+/// The node in an address like `fastpeer:NODE`.
+pub fn node_of(addr: &str) -> Option<&str> {
+    let a = addr.trim();
+    a.get(..SCHEME.len()).filter(|s| s.eq_ignore_ascii_case(SCHEME)).map(|_| a[SCHEME.len()..].trim())
+}
+
 pub fn unix_now() -> u64 {
     #[cfg(target_arch = "wasm32")]
     return crate::wasm::unix_ms() / 1000;
@@ -789,6 +801,32 @@ pub fn unix_now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_computer_reached_through_fastpeer_is_an_entry_of_its_own() {
+        let saved = |addr: &str| SavedHost { addr: addr.into(), port: 47800, id: "id".into(), name: "pc".into(), ..Default::default() };
+        let mut c = Config::default();
+        c.remember(saved("fastpeer:Office-PC"), None);
+        let found = Found {
+            addr: "192.0.2.7".parse().unwrap(),
+            port: 47800,
+            version: 2,
+            name: "pc".into(),
+            displays: Vec::new(),
+            via: "",
+            mac_via: "",
+            os: 0,
+            id: "id".into(),
+        };
+        let found = [found];
+        assert!(!c.follow(&found), "its address isn't replaced");
+        assert_eq!(c.saved_for(&found[0], &found), None);
+        c.remember(saved("192.0.2.7"), None);
+        assert_eq!(c.hosts.len(), 2);
+        assert_eq!(c.saved_for(&found[0], &found), Some(0));
+        c.remember(saved("192.0.2.8"), None);
+        assert_eq!(c.hosts.iter().map(|h| h.addr.as_str()).collect::<Vec<_>>(), ["192.0.2.8", "fastpeer:Office-PC"]);
+    }
 
     #[test]
     fn takes_over_uulans_settings_once() {

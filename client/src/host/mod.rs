@@ -41,11 +41,13 @@ pub struct HostOptions {
     pub max_kbps: u32,
     /// `run`: with the web viewer's page.
     pub web: bool,
+    /// `run`: also through FastPeer.
+    pub remote: bool,
 }
 
 impl Default for HostOptions {
     fn default() -> Self {
-        HostOptions { port: DEFAULT_PORT, password: String::new(), max_fps: 240, max_kbps: 400_000, web: false }
+        HostOptions { port: DEFAULT_PORT, password: String::new(), max_fps: 240, max_kbps: 400_000, web: false, remote: false }
     }
 }
 
@@ -106,6 +108,11 @@ fn status_text(s: &uulan_host_core::Status) -> String {
 }
 
 impl Server {
+    /// Paired devices can control this computer through FastPeer.
+    pub fn set_remote(&self, on: bool) {
+        self.core.set_remote(on);
+    }
+
     /// Takes effect for the next connection.
     pub fn set_password(&self, pw: &str) {
         self.core.set_password(pw);
@@ -424,8 +431,12 @@ pub fn start(opts: HostOptions) -> Result<Arc<Server>> {
 
 /// Command-line host: runs until the process is killed.
 pub fn run(opts: HostOptions) -> Result<()> {
-    let web = opts.web;
+    let (web, remote) = (opts.web, opts.remote);
     let server = start(opts)?;
+    if remote {
+        server.set_remote(true);
+        crate::remote_cli::host();
+    }
     let dir = crate::config::data_dir().unwrap_or_else(std::env::temp_dir);
     if let Some(p) = server.set_web(web, &dir)? {
         eprintln!("web viewer: https://<this computer's address>:{p}/");

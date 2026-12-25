@@ -1383,6 +1383,13 @@ pub fn set_web(on: bool) -> anyhow::Result<Option<u16>> {
     WEB.set(&server, on, &dir)
 }
 
+/// Paired devices can control this Mac through FastPeer, while the host is on.
+pub fn set_remote(on: bool) {
+    if let Some(s) = SERVER.lock().unwrap().as_ref() {
+        s.set_remote(on);
+    }
+}
+
 pub fn disconnect() {
     if let Some(s) = SERVER.lock().unwrap().as_ref() {
         s.disconnect();

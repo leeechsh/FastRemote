@@ -11,12 +11,17 @@ pub mod config;
 pub mod device;
 pub mod keymap;
 pub mod discovery;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod engine;
 pub mod files;
 pub mod headless;
+pub mod link;
 pub mod net;
 pub mod placement;
 pub mod proto;
 pub mod regions;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod remote;
 pub mod session;
 pub mod session_ui;
 #[cfg(feature = "pictures")]

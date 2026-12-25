@@ -16,9 +16,11 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, IndexPath, Sizable as _, Theme, TitleBar};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use uulan_core::config::{Appearance, CodecPref, Quality, Resolution, SavedHost, FPS_CHOICES};
+use uulan_core::config::{node_of, Appearance, CodecPref, Quality, Resolution, SavedHost, FPS_CHOICES};
 use uulan_core::discovery::Found;
 use uulan_core::proto::{DisplayInfo, OS_MAC, OS_WINDOWS};
+
+mod remote;
 
 type Choices = Vec<SharedString>;
 
@@ -83,6 +85,12 @@ pub struct MainView {
     privacy_img: Option<Option<Arc<Image>>>,
     privacy_img_error: Option<String>,
     privacy_img_note: Option<String>,
+    /// 远程连接: the code typed while pairing; this computer's name there, being edited, and why
+    /// the last one was refused.
+    pair_code: Entity<InputState>,
+    node_name: Entity<InputState>,
+    editing_node: bool,
+    node_error: Option<&'static str>,
     /// Why the folder just picked for received files can't be used.
     save_dir_error: Option<String>,
     /// Last synced values for SelectState controls so async probe / in-session changes stay in sync.
@@ -146,10 +154,12 @@ impl MainView {
         let codec_ix = CodecPref::ALL.iter().position(|c| *c == settings.codec).unwrap_or(0);
         let custom = settings.custom_mbps.to_string();
 
-        let addr = cx.new(|cx| InputState::new(window, cx).placeholder("被控端 IP，例如 192.168.1.20"));
+        let addr = cx.new(|cx| InputState::new(window, cx).placeholder("被控端的 IP，或 fastpeer:设备名"));
         let password = cx.new(|cx| InputState::new(window, cx).placeholder("被控端显示的密码").masked(true));
         let custom_mbps = cx.new(|cx| InputState::new(window, cx).default_value(custom));
         let host_pw = cx.new(|cx| InputState::new(window, cx).placeholder("4 到 32 个字符"));
+        let pair_code = cx.new(|cx| InputState::new(window, cx).placeholder("6 位数字"));
+        let node_name = cx.new(|cx| InputState::new(window, cx).placeholder("8 到 31 个字母、数字、- 或 _"));
         let resolution = cx.new(|cx| SelectState::new(res_choices(), Some(IndexPath::new(res_ix)), window, cx));
         let codec_items: Choices = CodecPref::ALL.iter().map(|c| codec_label(*c, hevc).into()).collect();
         let codec = cx.new(|cx| SelectState::new(codec_items, Some(IndexPath::new(codec_ix)), window, cx));
@@ -191,6 +201,16 @@ impl MainView {
                 cx.notify();
             }
             _ => {}
+        }));
+        subs.push(cx.subscribe_in(&pair_code, window, |this, _, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = ev {
+                this.type_code(window, cx);
+            }
+        }));
+        subs.push(cx.subscribe_in(&node_name, window, |this, _, ev: &InputEvent, _, cx| {
+            if let InputEvent::PressEnter { .. } = ev {
+                this.save_node(cx);
+            }
         }));
         subs.push(cx.subscribe_in(&custom_mbps, window, |this, input, ev: &InputEvent, _, cx| {
             if let InputEvent::Change = ev {
@@ -254,6 +274,10 @@ impl MainView {
             privacy_img: None,
             privacy_img_error: None,
             privacy_img_note: None,
+            pair_code,
+            node_name,
+            editing_node: false,
+            node_error: None,
             save_dir_error: None,
             seen_hevc: hevc,
             seen_resolution: settings.max_resolution,
@@ -648,6 +672,8 @@ impl MainView {
                 let sub = match session {
                     Some(true) => format!("{}  ·  正在控制", target_string(&h.addr, h.port)),
                     Some(false) => format!("{}  ·  正在连接…", target_string(&h.addr, h.port)),
+                    // Not asked before connecting.
+                    None if node_of(&h.addr).is_some() => h.addr.clone(),
                     None => format!("{}  ·  离线或未响应", target_string(&h.addr, h.port)),
                 };
                 let (a, p, saved) = (h.addr.clone(), h.port, h.clone());
@@ -1365,6 +1391,7 @@ impl MainView {
             if needs_perm || warning.is_some() { (perm_block, None) } else { (None, perm_block) };
         let privacy = self.privacy_block(cx);
         let web = self.web_block(cx);
+        let remote = self.remote_host_block(cx);
         v_flex()
             .gap_5()
             .child(page_header("本机", "让其他设备控制这台电脑", None, &theme))
@@ -1407,6 +1434,7 @@ impl MainView {
                         .child(info_row("密码", pw_row, false, &theme)),
                 ),
             )
+            .children(remote)
             .children(web)
             .child(privacy)
             .children(perm_bottom)
@@ -1543,6 +1571,7 @@ impl MainView {
         };
         let privacy_img = self.privacy_image_row(false, &theme, cx);
         let save_dir = self.save_dir_row(&theme, cx);
+        let remote = self.remote_settings_block(cx);
         let autostart = autostart_on.map(|on| {
             let tip = match &autostart_error {
                 Some(e) => e.clone(),
@@ -1650,6 +1679,7 @@ impl MainView {
                     .child(section_with_hint("收到的文件", "对方发来的和从对方下载的，控制和被控时都放在这里", &theme))
                     .child(group(&theme).child(save_dir)),
             )
+            .children(remote)
             .child(
                 v_flex().gap_2().child(section("程序", &theme)).child(
                     group(&theme)
@@ -2060,6 +2090,7 @@ impl Render for MainView {
             Page::About => self.about_page(cx),
         };
         let banner = self.update_banner(cx);
+        let (asked, pairing) = (self.pair_request_card(cx), self.pairing_card(cx));
         let theme = cx.theme().clone();
         v_flex()
             .size_full()
@@ -2087,6 +2118,8 @@ impl Render for MainView {
                                     .pt_5()
                                     .pb_8()
                                     .gap_5()
+                                    .children(asked)
+                                    .children(pairing)
                                     .children(banner)
                                     .child(content),
                             ),

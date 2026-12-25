@@ -28,7 +28,7 @@ pub fn app_icon_rgba(size: u32, badge: bool) -> Vec<u8> {
     icon::rgba(size, badge)
 }
 pub use picture::set_privacy_image_file;
-pub use state::{parse_target, AppState, LogExport, Msg, Page, TrayCmd, UpdateState};
+pub use state::{parse_target, AppState, LogExport, Msg, Page, RemoteView, TrayCmd, UpdateState};
 pub use update::InstallStage;
 
 /// Sends to the app's state from any thread (`Launch::on_ready`).
@@ -117,6 +117,24 @@ pub trait HostBackend: Send + Sync {
     /// Whether this build has it.
     fn has_web(&self) -> bool {
         false
+    }
+    /// Whether paired devices can control this computer through FastPeer. Takes effect while the
+    /// host is started; to be said after each `start`.
+    fn set_remote(&self, _on: bool) {}
+    /// The host's side of it. These three are for a host in this process; one in another process
+    /// (the Windows service) is asked there.
+    fn remote_state(&self) -> uulan_core::remote::HostState {
+        uulan_core::remote::host_state()
+    }
+    /// What the person said to the device that asks to be paired.
+    fn answer_pairing(&self, id: u64, allow: bool) {
+        uulan_core::remote::answer_pairing(id, allow);
+    }
+    /// The device with this key may no longer control this computer.
+    fn unpair(&self, key: &str) {
+        if let Err(e) = uulan_core::remote::unpair_viewer(key) {
+            eprintln!("remote: {e}");
+        }
     }
     /// Permissions the host needs and whether they are granted (empty: none needed).
     fn permissions(&self) -> Vec<Permission> {

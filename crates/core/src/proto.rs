@@ -6,6 +6,10 @@ pub const MAX_PAYLOAD: usize = 1376;
 /// Video bytes per fragment once the viewer asked for small packets (T_SMALL_PACKETS): 1200 bytes
 /// of UDP payload, which fits a path with an MTU of 1280.
 pub const SMALL_PAYLOAD: usize = 1176;
+/// The same over an engine session (`remote`), with the 24 bytes before them: what fits one of its
+/// datagrams on a path that takes full packets, and on one that only takes QUIC's smallest.
+pub const ENGINE_PAYLOAD: usize = 1280 - 24;
+pub const ENGINE_SMALL_PAYLOAD: usize = 1152 - 24;
 /// U_VIDEO flags: the frame is a keyframe; its fragments carry SMALL_PAYLOAD bytes each; it is
 /// a region packet (`regions`: 局部更新, only once granted in HelloAck).
 pub const VIDEO_F_KEY: u8 = 1 << 0;
