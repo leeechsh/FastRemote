@@ -1304,6 +1304,52 @@ fn parse_event(ty: u8, body: &[u8]) -> Option<Event> {
     }
 }
 
+/// Longest wait for packets that others overtook, before they count as lost.
+const REORDER_MAX_US: u64 = 6_000;
+/// How long a path is taken to reorder packets after it last did (up to twice this).
+const REORDER_WINDOW_US: u64 = 10_000_000;
+
+/// How far packets get out of order on this path. Most keep it, and there a packet that others
+/// passed is lost: NACKed at once. Some tunnels let small packets pass large ones, so that the
+/// frame-end heartbeat is here (up to 3 ms) before the end of the frame. NACKing that made the
+/// host see 5-60 % loss where there was none, and lower the bitrate and the resolution for it.
+#[derive(Default)]
+struct Reordering {
+    /// The longest a packet came late in this window and in the one before.
+    late_us: [u64; 2],
+    window_start: u64,
+    logged: bool,
+}
+
+impl Reordering {
+    /// A packet came `late` after others said that it should have been here. Not lost, not a repair.
+    fn note(&mut self, late: u64, now: u64) {
+        self.roll(now);
+        self.late_us[0] = self.late_us[0].max(late.clamp(1, REORDER_MAX_US));
+        if !self.logged {
+            self.logged = true;
+            crumb(&format!("this path reorders packets (one came {late} us late): waiting for them before asking again"));
+        }
+    }
+
+    fn roll(&mut self, now: u64) {
+        let age = now.saturating_sub(self.window_start);
+        if age >= REORDER_WINDOW_US {
+            self.late_us = [0, if age < 2 * REORDER_WINDOW_US { self.late_us[0] } else { 0 }];
+            self.window_start = now;
+        }
+    }
+
+    /// How long to wait for a packet that others overtook: 0 on a path that keeps the order.
+    fn wait_us(&mut self, now: u64) -> u64 {
+        self.roll(now);
+        match self.late_us[0].max(self.late_us[1]) {
+            0 => 0,
+            late => (late * 3 / 2 + 500).min(REORDER_MAX_US),
+        }
+    }
+}
+
 /// One frame being reassembled. `count == 0` means "known missing, no packet seen yet".
 struct Asm {
     count: u16,
@@ -1323,8 +1369,16 @@ struct Asm {
     nacks: u8,
     /// Highest fragment index received + 1 (0 = none yet).
     hi: u16,
-    /// `hi` as of the previous tick: a hole below it is a loss, not a packet still on the wire.
+    /// `hi` as of an earlier tick, the previous one or the reordering wait ago: a hole below it is
+    /// a loss, not a packet still on the wire.
     prev_hi: u16,
+    /// The `hi` that becomes `prev_hi` next, and since when it is known (wall clock).
+    next_hi: (u16, u64),
+    /// When all of the frame was first known to be sent (0 = it isn't yet): wall clock, which the
+    /// reordering wait runs on (the link-alive one stands still when nothing else arrives), and
+    /// link-alive time, by which a late packet is measured (a radio off-channel is no reordering).
+    out_at: u64,
+    out_alive: u64,
     /// Link-alive time (UdpRx::alive_now) when the frame was first known / a fragment last arrived.
     first_alive: u64,
     last_rx_alive: u64,
@@ -1353,6 +1407,9 @@ impl Asm {
             nacks: 0,
             hi: 0,
             prev_hi: 0,
+            next_hi: (0, now),
+            out_at: 0,
+            out_alive: 0,
             first_alive: alive,
             last_rx_alive: 0,
             nacked_at: Vec::new(),
@@ -1430,6 +1487,7 @@ struct UdpRx {
     /// NACK -> repair delay (link-alive µs), following its recent peak: after a stall the AP
     /// sends its backlog first, so repairs take several RTTs and retrying sooner duplicates them.
     repair_us: u64,
+    reordering: Reordering,
     tx: Sender<Frame>,
     sink_slot: FrameSinkSlot,
     /// Taken from `sink_slot`: complete frames go here instead of to `tx`.
@@ -1500,6 +1558,7 @@ impl UdpRx {
             last_rx_us: 0,
             alive_at_rx: 0,
             repair_us: 0,
+            reordering: Reordering::default(),
             last_delivered: 0,
             tx,
             sink_slot: FrameSinkSlot::default(),
@@ -1860,13 +1919,19 @@ impl UdpRx {
         self.max_seen = self.max_seen.max(fid);
         let alive = self.alive_now(now);
         let a = self.frames.entry(fid).or_insert_with(|| Asm::placeholder(now, alive));
+        // What arrives sooner than this after its NACK is the late original, no repair.
+        let half_rtt = self.rtt_us / 2;
         let mut repair = None;
         if a.count == 0 {
-            a.init(count, unit, &self.stats);
-            // First fragment of a frame we NACKed whole: a repair-delay sample.
+            // First fragment of a frame we NACKed whole: a repair-delay sample, or it was only late.
             if a.last_nack != 0 {
-                repair = Some(alive.saturating_sub(a.last_nack));
+                let d = alive.saturating_sub(a.last_nack);
+                repair = Some(d);
+                if a.nacks == 1 && d < half_rtt {
+                    a.whole_frame_missed = false;
+                }
             }
+            a.init(count, unit, &self.stats);
         }
         let i = idx as usize;
         if a.count != count || a.unit != unit || a.have[i] || (a.got > 0 && (a.key != key || a.region != region)) {
@@ -1875,6 +1940,8 @@ impl UdpRx {
         if a.nacked_at[i] != 0 {
             repair = Some(alive.saturating_sub(a.nacked_at[i]));
         }
+        // Never NACKed, so no repair, but the frame was known to be sent: it came late.
+        let late = (repair.is_none() && !a.whole_frame_missed && a.out_at != 0).then(|| alive.saturating_sub(a.out_alive));
         a.have[i] = true;
         a.got += 1;
         a.hi = a.hi.max(idx + 1);
@@ -1889,8 +1956,17 @@ impl UdpRx {
         }
         self.stats.bytes.fetch_add(payload.len() as u64, Relaxed);
         let complete = a.complete();
-        if let Some(d) = repair {
-            self.note_repair(d);
+        match repair {
+            Some(d) if d < half_rtt => {
+                // The NACK went out after the wait: it was later than that.
+                let wait = self.reordering.wait_us(now);
+                self.reordering.note(wait + d, now);
+            }
+            Some(d) => self.note_repair(d),
+            None => {}
+        }
+        if let Some(late) = late {
+            self.reordering.note(late, now);
         }
         if complete {
             self.try_deliver(now);
@@ -2036,12 +2112,14 @@ impl UdpRx {
         // "not here yet" means lost only when (a) a later fragment of the same frame arrived at
         // least one tick ago (a hole), (b) the host said it has sent the whole frame or a later
         // frame has started (it sends frames in order), or (c) the frame stopped making
-        // progress. NACKing packets still on the wire doubled the traffic of every large frame
-        // and made the loss look like 50-80 %. Retries and stalls count link-alive time.
+        // progress. (a) and (b) count after `wait` where packets overtake others (`Reordering`).
+        // NACKing packets still on the wire doubled the traffic of every large frame and made the
+        // loss look like 50-80 %. Retries and stalls count link-alive time.
         let alive = self.alive_now(now);
         let rtt = self.rtt_us.max(1000);
         let retry = (2 * rtt).max(4000).max(self.repair_us * 3 / 2).min(60_000);
-        let tail_stall = (2 * rtt).max(3000);
+        let wait = self.reordering.wait_us(now);
+        let tail_stall = (2 * rtt).max(3000).max(wait);
         let max_seen = self.max_seen;
         let mut nacks: Vec<(u32, Vec<u16>)> = Vec::new();
         let mut big_lost = false;
@@ -2055,10 +2133,16 @@ impl UdpRx {
             // Either way all its fragments went out, so one still missing that was never NACKed
             // is lost (one NACKed has its own retry timer). Not in a frame NACKed whole: its
             // resent fragments are still arriving behind newer frames, none marked as NACKed.
-            let all_out = (sent || newer) && !a.whole_frame_missed;
+            if (sent || newer) && a.out_at == 0 {
+                a.out_at = now.max(1);
+                a.out_alive = alive;
+            }
+            let waited = a.out_at != 0 && now.saturating_sub(a.out_at) >= wait;
+            let all_out = waited && !a.whole_frame_missed;
             if a.count == 0 {
                 // Known to exist (a later frame or the heartbeat said so) but nothing arrived.
-                if (sent || newer && now.saturating_sub(a.first_seen) >= 3000)
+                if waited
+                    && (sent || newer && now.saturating_sub(a.first_seen) >= 3000)
                     && (a.last_nack == 0 || alive.saturating_sub(a.last_nack) >= retry)
                 {
                     a.whole_frame_missed = true;
@@ -2069,8 +2153,11 @@ impl UdpRx {
                 continue;
             }
             let stalled = alive.saturating_sub(a.last_rx_alive.max(a.first_alive)) >= tail_stall;
+            if now.saturating_sub(a.next_hi.1) >= wait {
+                a.prev_hi = a.next_hi.0;
+                a.next_hi = (a.hi, now);
+            }
             let limit = if all_out || stalled { a.count } else { a.prev_hi };
-            a.prev_hi = a.hi;
             let mut missing = Vec::new();
             let mut newly = 0u32;
             for i in 0..limit as usize {
@@ -2363,6 +2450,102 @@ mod tests {
         recv(&mut rx, &heartbeat(3));
         rx.tick(now_us());
         assert!(nacks(&host).iter().all(|(id, _)| *id != 2));
+    }
+
+    /// Missing packets as counted for the host's report: it lowers the bitrate and the resolution by them.
+    fn missing(rx: &UdpRx) -> u32 {
+        rx.stats.telem_pkts_missing_orig.load(Relaxed)
+    }
+
+    #[test]
+    fn heartbeats_that_overtake_the_picture_are_no_loss() {
+        // Some tunnels let small packets pass large ones: the frame end is known before the frame is here.
+        let (mut rx, host, frames) = streaming();
+        rx.rtt_us = 20_000;
+        for fid in 2..102 {
+            // Now all of the frame is late, now only its end.
+            if fid % 2 == 0 {
+                recv(&mut rx, &heartbeat(fid));
+                recv(&mut rx, &video(fid, 0, 3, false));
+                recv(&mut rx, &video(fid, 1, 3, false));
+            } else {
+                recv(&mut rx, &video(fid, 0, 3, false));
+                recv(&mut rx, &heartbeat(fid));
+                recv(&mut rx, &video(fid, 1, 3, false));
+            }
+            rx.tick(now_us());
+            recv(&mut rx, &video(fid, 2, 3, false));
+        }
+        assert_eq!(frames.try_iter().count(), 100);
+        // The first ones teach it; a busy computer may hold up one more now and then.
+        let n = nacks(&host).len();
+        assert!(n <= 10, "{n} NACKs for 100 frames that lost nothing");
+        assert!(missing(&rx) <= 15, "{} of 300 packets counted as lost", missing(&rx));
+    }
+
+    #[test]
+    fn a_late_older_frame_is_no_loss_on_a_reordering_path() {
+        let (mut rx, host, frames) = streaming();
+        rx.rtt_us = 20_000;
+        for fid in (2..102).step_by(2) {
+            recv(&mut rx, &video(fid, 0, 2, false));
+            recv(&mut rx, &video(fid + 1, 0, 1, false));
+            rx.tick(now_us());
+            recv(&mut rx, &video(fid, 1, 2, false));
+        }
+        assert_eq!(frames.try_iter().count(), 100);
+        let n = nacks(&host).len();
+        assert!(n <= 5, "{n} NACKs for 100 frames that lost nothing");
+    }
+
+    #[test]
+    fn a_real_loss_on_a_reordering_path_is_repaired_after_the_wait() {
+        let (mut rx, host, _frames) = streaming();
+        rx.reordering.note(5_000, now_us());
+        recv(&mut rx, &video(2, 0, 3, false));
+        recv(&mut rx, &heartbeat(2));
+        // Nothing else arrives, and the link-alive clock stands still: the wait must end even so.
+        let until = now_us() + 2 * REORDER_MAX_US;
+        while now_us() < until {
+            std::thread::sleep(Duration::from_millis(1));
+            rx.tick(now_us());
+        }
+        let n = nacks(&host);
+        assert_eq!(n.first(), Some(&(2, vec![1, 2])), "{n:?}");
+        assert_eq!(missing(&rx), 2);
+    }
+
+    #[test]
+    fn the_wait_is_for_reordering_paths_only_and_bounded() {
+        let mut r = Reordering::default();
+        let t = 50_000_000;
+        assert_eq!(r.wait_us(t), 0);
+        r.note(1_000, t);
+        assert_eq!(r.wait_us(t), 2_000);
+        r.note(50, t + 1);
+        assert_eq!(r.wait_us(t + 1), 2_000, "a little late once doesn't undo it");
+        assert_eq!(r.wait_us(t + REORDER_WINDOW_US), 2_000);
+        assert_eq!(r.wait_us(t + 2 * REORDER_WINDOW_US), 0, "in order again");
+        r.note(90_000, t + 2 * REORDER_WINDOW_US);
+        assert_eq!(r.wait_us(t + 2 * REORDER_WINDOW_US), REORDER_MAX_US);
+    }
+
+    #[test]
+    fn a_repair_is_no_late_packet() {
+        // Lost for real, on a path that keeps the order: the repair teaches no wait.
+        let (mut rx, host, frames) = streaming();
+        rx.rtt_us = 2_000;
+        recv(&mut rx, &video(2, 0, 2, false));
+        recv(&mut rx, &heartbeat(2));
+        assert_eq!(nacks(&host), vec![(2, vec![1])]); // waits longer than a round trip
+        recv(&mut rx, &video(2, 1, 2, false));
+        recv(&mut rx, &heartbeat(3));
+        assert_eq!(nacks(&host), vec![(3, vec![])]);
+        for i in 0..2 {
+            recv(&mut rx, &video(3, i, 2, false));
+        }
+        assert_eq!(frames.try_iter().count(), 2);
+        assert_eq!(rx.reordering.wait_us(now_us()), 0);
     }
 
     #[test]
