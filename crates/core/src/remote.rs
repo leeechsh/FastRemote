@@ -163,6 +163,26 @@ pub fn set_viewer_only(on: bool) {
     VIEWER_ONLY.store(on, Relaxed);
 }
 
+type Proxy = Box<dyn Fn() -> Option<crate::proxy::Via> + Send + Sync>;
+static PROXY: OnceLock<Proxy> = OnceLock::new();
+
+/// Where another process of this computer lends its engine (the Windows system host, to the app),
+/// while it does: this process then calls through it and logs in nowhere itself.
+pub fn set_proxy(f: Proxy) {
+    let _ = PROXY.set(f);
+}
+
+fn proxy() -> Option<crate::proxy::Via> {
+    PROXY.get().and_then(|f| f())
+}
+
+/// Logs in now if this process would log in for a call, to say right away whether it works.
+pub fn warm_up(wait: Duration) {
+    if proxy().is_none() {
+        let _ = engine().and_then(|e| e.online(wait));
+    }
+}
+
 fn dir() -> Result<PathBuf, String> {
     DIR.get().cloned().or_else(crate::config::data_dir).ok_or_else(|| "找不到 FastRemote 的数据文件夹".into())
 }
@@ -625,6 +645,10 @@ pub struct Status {
 }
 
 pub fn status() -> Status {
+    if let Some(via) = proxy() {
+        retire();
+        return via.login;
+    }
     let mut e = ENGINE.lock().unwrap();
     refused(&mut e);
     match e.as_ref() {
@@ -638,6 +662,19 @@ pub fn status() -> Status {
 }
 
 // ---- sessions ---------------------------------------------------------------------
+
+/// Calls go through another process's engine now: this one's logs out once no session needs it
+/// (it logged in before the other one was there).
+fn retire() {
+    let open = SESSIONS.lock().unwrap().iter().any(|s| !s.info().closed);
+    if !open {
+        let old = ENGINE.lock().unwrap().take();
+        if old.is_some() {
+            crate::crumb("remote: calls go through the system host now; this process logs out");
+        }
+        drop(old);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
@@ -722,9 +759,21 @@ fn call(node: &str, expected: Option<&Key>, purpose: Purpose) -> Result<Session,
         return Err("这是本机自己的设备名，不能控制自己".into());
     }
     check_node(node)?;
+    let Some(via) = proxy() else { return call_here(node, expected, &hello(purpose)) };
+    let s = crate::proxy::call(&via, node, expected, &hello(purpose))?;
+    note_session(&s);
+    Ok(s)
+}
+
+/// Through this process's engine (for another process too: proxy).
+pub(crate) fn call_here(node: &str, expected: Option<&Key>, hello: &[u8]) -> Result<Session, String> {
+    if node == own_node() {
+        return Err("这是本机自己的设备名，不能控制自己".into());
+    }
+    check_node(node)?;
     let e = engine()?;
     e.online(LOGIN_WAIT)?;
-    let s = e.connect(node, SERVICE, expected, &hello(purpose)).map_err(|c| explain(node, c, ""))?;
+    let s = e.connect(node, SERVICE, expected, hello).map_err(|c| explain(node, c, ""))?;
     note_session(&s);
     Ok(s)
 }

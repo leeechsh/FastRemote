@@ -925,6 +925,8 @@ pub fn run_system_host() -> Result<()> {
     // they had just signed in.
     let mut grace_until = signed_in.then(|| Instant::now() + APP_GRACE);
     let mut app_seen = false;
+    // The app beside it calls other devices through this host's engine.
+    let proxy = uulan_core::proxy::serve().map_err(|e| log(format!("proxy: {e}"))).ok();
     loop {
         if stop_ev.wait(1000) {
             log("system host: stop requested, disconnecting");
@@ -1016,6 +1018,9 @@ pub fn run_system_host() -> Result<()> {
                 "enabled": effective(&cfg),
                 "pid": std::process::id(),
                 "remote": uulan_core::remote::host_state(),
+                // Read by this user only (the folder is theirs): its key lets a process use this
+                // computer's device key for calls.
+                "proxy": proxy,
                 "time": crate::config::unix_now(),
             });
             let tmp = dir.join("service-status.json.tmp");
@@ -1041,6 +1046,14 @@ pub fn read_status(dir: &Path) -> Option<Option<String>> {
 /// And the system host as one reached through FastPeer.
 pub fn read_remote(dir: &Path) -> Option<uulan_core::remote::HostState> {
     serde_json::from_value(status_file(dir)?["remote"].take()).ok()
+}
+
+/// Where the system host lends the app its engine.
+pub fn read_proxy(dir: &Path) -> Option<uulan_core::proxy::Via> {
+    let mut v = status_file(dir)?;
+    let mut via: uulan_core::proxy::Via = serde_json::from_value(v["proxy"].take()).ok()?;
+    via.login = serde_json::from_value(v["remote"]["login"].take()).unwrap_or_default();
+    (via.port != 0).then_some(via)
 }
 
 /// Something for the system host to do: it looks every second.

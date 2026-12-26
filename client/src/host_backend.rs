@@ -109,6 +109,8 @@ impl uulan_ui::HostBackend for WinHost {
         // The system host does as the saved settings say, and is logged in under this computer's
         // name: this process needs another.
         uulan_core::remote::set_viewer_only(self.server.lock().unwrap().is_none() && service::running());
+        // While the system host runs, calls go through its engine: one login for the computer.
+        uulan_core::remote::set_proxy(Box::new(|| app_dir().and_then(|d| service::read_proxy(&d))));
         if let Some(s) = self.server.lock().unwrap().as_ref() {
             s.set_remote(on);
         }

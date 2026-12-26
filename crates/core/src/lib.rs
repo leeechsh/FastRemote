@@ -21,6 +21,8 @@ pub mod link;
 pub mod net;
 pub mod placement;
 pub mod proto;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod proxy;
 pub mod regions;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod remote;

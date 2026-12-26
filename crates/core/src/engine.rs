@@ -470,7 +470,7 @@ impl Engine {
         };
         let mut s = null_mut();
         self.with(|c| unsafe { (lib().session_connect)(c, &o, &mut s) })?;
-        Ok(Session(Arc::new(Raw(s))))
+        Ok(Session(Arc::new(Inner::Here(Raw(s)))))
     }
 
     /// Takes sessions from devices that prove their key.
@@ -509,7 +509,7 @@ impl Listener {
     pub fn next(&self, timeout: Duration) -> Result<Option<Session>, i32> {
         let mut s = null_mut();
         match unsafe { (lib().listener_next)(self.0, ms(Some(timeout)), &mut s) } {
-            0 => Ok(Some(Session(Arc::new(Raw(s))))),
+            0 => Ok(Some(Session(Arc::new(Inner::Here(Raw(s)))))),
             ETIMEDOUT | EAGAIN => Ok(None),
             e => Err(e),
         }
@@ -534,11 +534,17 @@ impl Drop for Raw {
     }
 }
 
+/// Of this process's engine, or of another's (proxy: the Windows system host's, for the app).
+enum Inner {
+    Here(Raw),
+    Proxied(crate::proxy::Remote),
+}
+
 /// A session with another device. It ends with `close`, or when the last clone goes.
 #[derive(Clone)]
-pub struct Session(Arc<Raw>);
+pub struct Session(Arc<Inner>);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Info {
     pub closed: bool,
     pub open: bool,
@@ -600,13 +606,43 @@ impl Batch {
     pub fn iter(&self) -> impl Iterator<Item = &[u8]> {
         self.data.iter().zip(&self.len).take(self.n).map(|(d, n)| &d[..*n])
     }
+
+    pub(crate) fn capacity(&self) -> usize {
+        self.data.len()
+    }
+
+    pub(crate) fn put(&mut self, i: usize, d: &[u8]) {
+        let n = d.len().min(DATAGRAM_MAX);
+        self.data[i][..n].copy_from_slice(&d[..n]);
+        self.len[i] = n;
+    }
+
+    pub(crate) fn set_count(&mut self, n: usize) {
+        self.n = n;
+    }
 }
 
 impl Session {
+    pub(crate) fn proxied(r: crate::proxy::Remote) -> Session {
+        Session(Arc::new(Inner::Proxied(r)))
+    }
+
+    /// This process's engine's, else None (`proxied`).
+    fn raw(&self) -> Result<P, &crate::proxy::Remote> {
+        match &*self.0 {
+            Inner::Here(r) => Ok(r.0),
+            Inner::Proxied(p) => Err(p),
+        }
+    }
+
     pub fn info(&self) -> Info {
+        let s = match self.raw() {
+            Ok(s) => s,
+            Err(p) => return p.info(),
+        };
         let mut i: CInfo = unsafe { std::mem::zeroed() };
         i.struct_size = size_of::<CInfo>();
-        unsafe { (lib().session_get_info)(self.0 .0, &mut i) };
+        unsafe { (lib().session_get_info)(s, &mut i) };
         Info {
             closed: i.state == 3,
             open: i.state == 2,
@@ -618,10 +654,12 @@ impl Session {
         }
     }
 
+    /// Through a proxy: none.
     pub fn stats(&self) -> Stats {
+        let Ok(raw) = self.raw() else { return Stats::default() };
         let mut s: CStats = unsafe { std::mem::zeroed() };
         s.struct_size = size_of::<CStats>();
-        unsafe { (lib().session_get_stats)(self.0 .0, &mut s) };
+        unsafe { (lib().session_get_stats)(raw, &mut s) };
         Stats {
             path_epoch: s.path_epoch,
             path: s.path,
@@ -635,9 +673,10 @@ impl Session {
     }
 
     pub fn channel_stats(&self, id: u8) -> ChannelStats {
+        let Ok(raw) = self.raw() else { return ChannelStats::default() };
         let mut s: CChannelStats = unsafe { std::mem::zeroed() };
         s.struct_size = size_of::<CChannelStats>();
-        unsafe { (lib().channel_get_stats)(self.0 .0, id, &mut s) };
+        unsafe { (lib().channel_get_stats)(raw, id, &mut s) };
         ChannelStats {
             send_queued: s.send_queued_bytes,
             recv_queued: s.recv_queued_bytes,
@@ -651,14 +690,18 @@ impl Session {
 
     /// Waits for one of `events` (ON_*; ON_CLOSED always counts). 0: nothing came in time.
     pub fn wait(&self, events: u32, timeout: Duration) -> u32 {
-        unsafe { (lib().session_wait)(self.0 .0, events | ON_CLOSED, ms(Some(timeout))) }.max(0) as u32
+        match self.raw() {
+            Ok(s) => unsafe { (lib().session_wait)(s, events | ON_CLOSED, ms(Some(timeout))) }.max(0) as u32,
+            Err(p) => p.wait(events | ON_CLOSED, ms(Some(timeout))),
+        }
     }
 
     /// What the caller sent along.
     pub fn hello(&self) -> Vec<u8> {
+        let Ok(s) = self.raw() else { return Vec::new() };
         let mut b = vec![0u8; 1024];
         let mut n = b.len();
-        if unsafe { (lib().session_hello)(self.0 .0, b.as_mut_ptr().cast(), &mut n) } != 0 {
+        if unsafe { (lib().session_hello)(s, b.as_mut_ptr().cast(), &mut n) } != 0 {
             return Vec::new();
         }
         b.truncate(n);
@@ -666,16 +709,26 @@ impl Session {
     }
 
     pub fn accept(&self) -> Result<(), i32> {
-        check(unsafe { (lib().session_accept)(self.0 .0) })
+        // Only calls go through a proxy.
+        let s = self.raw().map_err(|_| -1)?;
+        check(unsafe { (lib().session_accept)(s) })
     }
 
     /// Ends it. What was written to its streams has `linger` to arrive.
     pub fn close(&self, code: i32, reason: &str, linger: Duration) {
+        let s = match self.raw() {
+            Ok(s) => s,
+            Err(p) => return p.close(code, reason, linger),
+        };
         let reason = CString::new(reason).unwrap_or_default();
-        unsafe { (lib().session_close)(self.0 .0, code, reason.as_ptr(), linger.as_millis() as c_uint) };
+        unsafe { (lib().session_close)(s, code, reason.as_ptr(), linger.as_millis() as c_uint) };
     }
 
     fn open(&self, id: u8, kind: c_int, priority: Priority, send: u32, recv: u32) -> Result<(), i32> {
+        let s = match self.raw() {
+            Ok(s) => s,
+            Err(p) => return p.open(id, kind as u8, priority, send, recv),
+        };
         let o = CChannel {
             struct_size: size_of::<CChannel>(),
             id,
@@ -685,7 +738,7 @@ impl Session {
             recv_queue_bytes: recv,
             max_age_ms: 0,
         };
-        check(unsafe { (lib().channel_open)(self.0 .0, &o) })
+        check(unsafe { (lib().channel_open)(s, &o) })
     }
 
     /// Opens a channel of datagrams with room for `send` and `recv` bytes (0: the usual).
@@ -695,19 +748,28 @@ impl Session {
 
     /// Opens a channel that is a byte stream. `whole`: closing the stream ends the session.
     pub fn open_stream(&self, id: u8, priority: Priority, send: u32, whole: bool) -> Result<Stream, i32> {
-        self.open(id, 1, priority, send, 0)?;
+        // (A proxy is told `whole` in place of the receive queue, which streams don't have.)
+        self.open(id, 1, priority, send, if self.raw().is_err() { whole as u32 } else { 0 })?;
         Ok(Stream { session: self.clone(), id, whole, shared: Arc::default() })
     }
 
     /// Queues a datagram: `EAGAIN` when the queue is full.
     pub fn send(&self, id: u8, head: &[u8], body: &[u8]) -> Result<(), i32> {
+        let raw = match self.raw() {
+            Ok(s) => s,
+            Err(p) => return p.send_datagram(id, head, body),
+        };
         let s = CSlice { head: head.as_ptr().cast(), head_size: head.len(), body: body.as_ptr().cast(), body_size: body.len() };
-        check(unsafe { (lib().datagram_send)(self.0 .0, id, &s, 1, null_mut()) })
+        check(unsafe { (lib().datagram_send)(raw, id, &s, 1, null_mut()) })
     }
 
     /// Fills `b` with the datagrams that are there, waiting up to `timeout` for the first one.
     /// How many; Err: the session has ended.
     pub fn recv(&self, id: u8, b: &mut Batch, timeout: Duration) -> Result<usize, i32> {
+        let s = match self.raw() {
+            Ok(s) => s,
+            Err(p) => return p.recv(id, b, timeout),
+        };
         const MOST: usize = 64;
         let count = b.data.len().min(MOST);
         let mut d: [CDatagram; MOST] = std::array::from_fn(|_| CDatagram { data: null_mut(), capacity: 0, size: 0, received_us: 0 });
@@ -715,7 +777,7 @@ impl Session {
             (d.data, d.capacity) = (room.as_mut_ptr().cast(), DATAGRAM_MAX);
         }
         b.n = 0;
-        match unsafe { (lib().datagram_recv)(self.0 .0, id, d.as_mut_ptr(), count, ms(Some(timeout))) } {
+        match unsafe { (lib().datagram_recv)(s, id, d.as_mut_ptr(), count, ms(Some(timeout))) } {
             ETIMEDOUT | EAGAIN => Ok(0),
             e if e < 0 => Err(e),
             n => {
@@ -766,7 +828,12 @@ impl Stream {
 
     /// Sends no more: the other end reads what was written, then the end.
     pub fn finish(&self) {
-        unsafe { (lib().channel_finish)(self.session.0 .0, self.id) };
+        match self.session.raw() {
+            Ok(s) => {
+                unsafe { (lib().channel_finish)(s, self.id) };
+            }
+            Err(p) => p.finish(self.id),
+        }
     }
 
     pub fn shutdown(&self) {
@@ -809,8 +876,9 @@ impl Read for Stream {
             return Ok(0);
         }
         let mut n = 0usize;
-        let rc = self.patiently(&self.shared.read_timeout, |t| unsafe {
-            (lib().stream_read)(self.session.0 .0, self.id, buf.as_mut_ptr().cast(), buf.len(), &mut n, t)
+        let rc = self.patiently(&self.shared.read_timeout, |t| match self.session.raw() {
+            Ok(s) => unsafe { (lib().stream_read)(s, self.id, buf.as_mut_ptr().cast(), buf.len(), &mut n, t) },
+            Err(p) => p.stream_read(self.id, buf, t, &mut n),
         });
         match rc {
             None => Ok(0),
@@ -838,7 +906,10 @@ impl Write for Stream {
         }
         let mut n = 0usize;
         let rc = self.patiently(&self.shared.write_timeout, |t| {
-            let rc = unsafe { (lib().stream_write)(self.session.0 .0, self.id, buf.as_ptr().cast(), buf.len(), &mut n, t) };
+            let rc = match self.session.raw() {
+                Ok(s) => unsafe { (lib().stream_write)(s, self.id, buf.as_ptr().cast(), buf.len(), &mut n, t) },
+                Err(p) => p.stream_write(self.id, buf, t, &mut n),
+            };
             // Some of it went: that much is done.
             if n > 0 { 0 } else { rc }
         });

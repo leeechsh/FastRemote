@@ -180,7 +180,7 @@ impl AppState {
             // Says right away whether it works.
             let kick = self.remote_kick.clone();
             let _ = std::thread::Builder::new().name("remote-login".into()).spawn(move || {
-                let _ = remote::engine().and_then(|e| e.online(Duration::from_secs(20)));
+                remote::warm_up(Duration::from_secs(20));
                 kick.store(true, Relaxed);
             });
         }
@@ -202,7 +202,7 @@ impl AppState {
             let r = remote::sign_in(&provider, &uulan_core::account::open_browser, None, &give_up, signer.as_deref());
             if r.is_ok() {
                 // Says right away whether it works.
-                let _ = remote::engine();
+                remote::warm_up(Duration::ZERO);
             }
             let _ = tx.unbounded_send(Msg::SignedIn(id, r));
         });

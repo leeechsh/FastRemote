@@ -14,6 +14,8 @@
 //!   remote_node lan  DIR ADDR SECONDS [KBPS] the same over the local network
 //!
 //! The engine library belongs next to the program. A DIR is one device: its key and pairings.
+//! As the Windows system host and its app: a host with PROXY_FILE lends its engine and writes
+//! there where; with VIA_FILE, pair and view call through the engine that file names.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -36,6 +38,9 @@ fn main() {
     remote::set_dir(dir.clone());
     remote::set_device_name("Test device");
     let number = |i: usize, d: u64| args.get(i).map_or(d, |a| a.parse().unwrap());
+    if let Ok(f) = std::env::var("VIA_FILE") {
+        remote::set_proxy(Box::new(move || serde_json::from_slice(&std::fs::read(&f).ok()?).ok()));
+    }
     match arg(0) {
         "login" => {
             remote::import_login(arg(2).as_ref()).unwrap();
@@ -112,6 +117,11 @@ fn host(dir: &std::path::Path) {
     let server = Server::start(Arc::new(Fake { moves: moves.clone(), dir: dir.join("received") }), opts).unwrap();
     server.set_on_status(|s| println!("STATUS {}", s.map_or("nobody".into(), |s| s.peer)));
     println!("PORT {}", server.port());
+    if let Ok(f) = std::env::var("PROXY_FILE") {
+        let via = uulan_core::proxy::serve().unwrap();
+        std::fs::write(f, serde_json::to_vec(&via).unwrap()).unwrap();
+        println!("PROXY {}", via.port);
+    }
     server.set_remote(true);
     let (mut asked, mut online, mut minute) = (0, false, Instant::now());
     let answer = std::env::var("ANSWER").map_or(true, |a| a == "yes");
@@ -330,7 +340,7 @@ fn view(addr: &str, dir: &std::path::Path, seconds: u64, kbps: u32) {
     };
     let begin = Instant::now();
     if remote::node_of(addr).is_some() {
-        remote::engine().and_then(|e| e.online(Duration::from_secs(20))).unwrap();
+        remote::warm_up(Duration::from_secs(20));
         println!("LOGIN {} ms", begin.elapsed().as_millis());
     }
     let begin = Instant::now();
