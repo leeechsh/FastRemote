@@ -84,6 +84,8 @@ pub struct Book {
     pub node: String,
     /// Paired devices may control this computer over FastPeer (while 允许被控 is on).
     pub allow: bool,
+    /// Signed in with an account, its other devices still have to be paired first.
+    pub pair_only: bool,
     /// Computers that can be controlled from here.
     pub hosts: Vec<Paired>,
     /// Devices that may control this one.
@@ -130,8 +132,8 @@ pub fn follow(from: &Path) -> Result<(), String> {
     }
     let theirs: Book = std::fs::read(from.join("remote.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let mine = book();
-    if mine.allow != theirs.allow || (check_node(&theirs.node).is_ok() && theirs.node != mine.node) {
-        update_book(|b| (b.allow, b.node) = (theirs.allow, theirs.node))?;
+    if mine.allow != theirs.allow || mine.pair_only != theirs.pair_only || (check_node(&theirs.node).is_ok() && theirs.node != mine.node) {
+        update_book(|b| (b.allow, b.pair_only, b.node) = (theirs.allow, theirs.pair_only, theirs.node))?;
     }
     Ok(())
 }
@@ -321,6 +323,22 @@ impl AccountInfo {
 
 pub fn account_info() -> Option<AccountInfo> {
     serde_json::from_value(login()?.get("account")?.clone()).ok()
+}
+
+/// Whether the devices of this computer's account may control it unpaired. Signed in with an
+/// account, the gateway lets a FastRemote device find and call only those of the same account,
+/// so whoever reaches this one is one of them. A FastPeer configuration's network is anybody's.
+pub fn admits_account() -> bool {
+    account_info().is_some() && !book().pair_only
+}
+
+/// Nodes that turned away a call because they want to be paired first: the next connect pairs.
+static WANTS_PAIRING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Whether connecting to `node` has to pair first: not with a computer of this account, unless it
+/// said so.
+pub fn needs_pairing(node: &str) -> bool {
+    book().host(node).is_none() && (account_info().is_none() || WANTS_PAIRING.lock().unwrap().iter().any(|n| n == node))
 }
 
 /// Where an account signs in: the login site, the gateway that takes its tokens and that
@@ -779,18 +797,26 @@ pub(crate) fn call_here(node: &str, expected: Option<&Key>, hello: &[u8]) -> Res
 }
 
 /// Opens a session with a paired computer to control it: the session and its control stream.
+/// One of this account's computers needs no pairing: the gateway gives its key, and it lets in the
+/// devices of its account (unless it was set to want pairing, and says so).
 pub fn dial(node: &str) -> Result<(Session, engine::Stream), String> {
-    let Some(key) = book().host(node).and_then(|p| unhex(&p.key)) else {
+    let key = book().host(node).and_then(|p| unhex(&p.key));
+    if key.is_none() && needs_pairing(node) {
         return Err(format!("还没有和「{node}」配对"));
-    };
-    let s = call(node, Some(&key), Purpose::Control)?;
+    }
+    let s = call(node, key.as_ref(), Purpose::Control)?;
     let control = open_channels(&s).map_err(|c| explain(node, c, ""))?;
     if let Err(why) = reached(node, &s, ON_OPEN, Duration::from_secs(30)) {
         if s.info().close_code == CLOSE_UNPAIRED {
             let _ = update_book(|b| b.hosts.retain(|p| p.node != node));
+            if key.is_none() {
+                WANTS_PAIRING.lock().unwrap().push(node.into());
+                return Err(format!("「{node}」设置了同一账号的设备也要先配对。请再点一次连接，先配对"));
+            }
         }
         return Err(why);
     }
+    WANTS_PAIRING.lock().unwrap().retain(|n| n != node);
     Ok((s, control))
 }
 

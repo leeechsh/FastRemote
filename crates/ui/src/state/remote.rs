@@ -109,7 +109,7 @@ impl AppState {
             self.set_message(true, why);
             return false;
         }
-        if remote::book().host(node).is_some() {
+        if !remote::needs_pairing(node) {
             return true;
         }
         if self.pairing.is_some() {
@@ -282,6 +282,12 @@ impl AppState {
         self.remote.book.allow = on;
         let r = remote::update_book(|b| b.allow = on);
         self.apply_remote();
+        self.change_remote(r, cx);
+    }
+
+    pub fn set_pair_only(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.remote.book.pair_only = on;
+        let r = remote::update_book(|b| b.pair_only = on);
         self.change_remote(r, cx);
     }
 

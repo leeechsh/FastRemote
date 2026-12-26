@@ -162,7 +162,13 @@ impl MainView {
             cx.notify();
         }));
         let signed_in = r.gateway.is_some();
-        let header = page_header("我的设备", "同一账号里配对过的电脑，不在同一局域网也能连", signed_in.then(|| add.into_any_element()), &theme);
+        let account = r.account.is_some();
+        let header = page_header(
+            "我的设备",
+            if account { "同一账号里的电脑，不在同一局域网也能连" } else { "配对过的电脑，不在同一局域网也能连" },
+            signed_in.then(|| add.into_any_element()),
+            &theme,
+        );
 
         let mut list = list_group(&theme);
         if !signed_in {
@@ -195,7 +201,11 @@ impl MainView {
                     .gap_1()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("还没有配对的设备。在另一台电脑上用同一账号登录 FastRemote，在它的「本机」页打开「允许配对过的设备从外面控制」，再点上面的「添加设备」，输入它的设备名。")
+                    .child(if account {
+                        "还没有添加设备。在另一台电脑上用同一账号登录 FastRemote，在它的「本机」页打开「允许同一账号的设备从外面控制」，再点上面的「添加设备」，输入它的设备名。不用配对"
+                    } else {
+                        "还没有配对的设备。在另一台电脑上打开 FastRemote，在它的「本机」页打开「允许配对过的设备从外面控制」，再点上面的「添加设备」，输入它的设备名。"
+                    })
                     .child(format!("本机的设备名：{}", r.book.node)),
             );
         }
@@ -213,7 +223,7 @@ impl MainView {
             match session {
                 Some(true) => sub += "  ·  正在控制",
                 Some(false) => sub += "  ·  正在连接…",
-                None if !paired => sub += "  ·  下次连接时要重新配对",
+                None if !paired && !account => sub += "  ·  下次连接时要重新配对",
                 None => {}
             }
             let os = os_name(saved.as_ref().and_then(|h| h.os));
@@ -260,7 +270,9 @@ impl MainView {
         self.pick(&addr, DEFAULT_PORT, saved, window, cx);
         let f = self.password.read(cx).focus_handle(cx);
         f.focus(window, cx);
-        self.state.update(cx, |s, _| s.set_message(false, format!("输入「{node}」的密码后点「连接」。第一次连接要先配对")));
+        let pairs = uulan_core::remote::needs_pairing(&node);
+        let then = if pairs { "。第一次连接要先配对" } else { "" };
+        self.state.update(cx, |s, _| s.set_message(false, format!("输入「{node}」的密码后点「连接」{then}")));
     }
 
     /// The paired devices in `list`, each with a button that removes it.
@@ -293,9 +305,15 @@ impl MainView {
             return None;
         }
         let (r, host_on) = (s.remote.clone(), s.host_on);
+        let account = r.account.is_some();
+        let (title, desc) = if account && !r.book.pair_only {
+            ("允许同一账号的设备从外面控制这台电脑", "不在同一局域网时也能连接，经 FastPeer 网关互相找到，画面和操作在两台电脑之间直接加密传输。同一账号的设备不用配对，连接时仍要输入密码。")
+        } else {
+            ("允许配对过的设备从外面控制这台电脑", "不在同一局域网时也能连接，经 FastPeer 网关互相找到，画面和操作在两台电脑之间直接加密传输。新设备要先在这里点「允许」配对。")
+        };
         let mut g = group(&theme).child(setting_row(
-            "允许配对过的设备从外面控制这台电脑",
-            Some("不在同一局域网时也能连接，经 FastPeer 网关互相找到，画面和操作在两台电脑之间直接加密传输。新设备要先在这里点「允许」配对。".into()),
+            title,
+            Some(desc.into()),
             Switch::new("host-remote").checked(r.book.allow).on_click(cx.listener(|this, c: &bool, _, cx| {
                 let c = *c;
                 this.state.update(cx, |s, cx| s.set_remote_allowed(c, cx));
@@ -303,6 +321,18 @@ impl MainView {
             true,
             &theme,
         ));
+        if account && r.book.allow {
+            g = g.child(setting_row(
+                "同一账号的设备也要先配对",
+                Some("打开后，同一账号的设备第一次连接也要在这里点「允许」。账号可能被别人登录，或几个人共用一个账号时打开。".into()),
+                Switch::new("host-pair-only").checked(r.book.pair_only).on_click(cx.listener(|this, c: &bool, _, cx| {
+                    let c = *c;
+                    this.state.update(cx, |s, cx| s.set_pair_only(c, cx));
+                })),
+                false,
+                &theme,
+            ));
+        }
         let line = |d: AnyElement| div().px_4().py_3().border_t_1().border_color(theme.border).text_sm().child(d);
         if r.book.allow && r.gateway.is_none() {
             let go = Button::new("remote-to-settings").outline().small().label("去设置").on_click(cx.listener(|this, _, _, cx| {
@@ -339,7 +369,11 @@ impl MainView {
                 ));
         }
         let rows = self.paired_rows("viewer-remove", "可以控制这台电脑", &r.host.viewers, &theme, |s, p, cx| s.unpair_viewer(&p.key, cx), cx);
-        let hint = "配对过的设备。移除后要重新配对才能再连接，正在进行的连接会断开";
+        let hint = if account && !r.book.pair_only {
+            "配对过的设备。同一账号的设备移除后仍能连接；别的设备要重新配对"
+        } else {
+            "配对过的设备。移除后要重新配对才能再连接，正在进行的连接会断开"
+        };
         Some(
             v_flex()
                 .gap_2()

@@ -201,7 +201,7 @@ fn main() {
             viewers: vec![device("b", "Studio-Mac-90ab", "studio-mac")],
             ..Default::default()
         };
-        let book = Book { node: "DESKTOP-PC-1a2b".into(), allow: true, hosts: vec![device("a", "Office-PC-3c4d", "")], viewers: Vec::new() };
+        let book = Book { node: "DESKTOP-PC-1a2b".into(), allow: true, pair_only: false, hosts: vec![device("a", "Office-PC-3c4d", "")], viewers: Vec::new() };
         let view = uulan_ui::RemoteView { available: true, gateway: Some("vpn.example.com".into()), book, login: Status::default(), host, account: None };
         // The login: 0 a FastPeer configuration, 1 none, 2 signing in, 3 an account.
         let states: [(Page, &str, bool, Option<PairStep>, u8); 13] = [

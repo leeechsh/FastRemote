@@ -47,11 +47,11 @@ impl Server {
     /// The person here may have removed the device from the list.
     fn check_paired(&self) {
         let gone = |c: &Caller| match c {
-            Caller::Engine(s) => s.info().peer_key.is_none_or(|k| remote::book().viewer(&k).is_none()),
+            Caller::Engine(s) => s.info().peer_key.is_none_or(|k| remote::book().viewer(&k).is_none() && !remote::admits_account()),
             Caller::Lan(_) => false,
         };
         if self.current().is_some_and(|s| gone(&s.caller)) {
-            self.end_remote("the device was removed from the paired ones");
+            self.end_remote("the device was removed from the paired ones, or this computer from its account");
         }
     }
 }
@@ -132,11 +132,18 @@ fn call(server: Arc<Server>, s: &Session) {
             }
         }
         Purpose::Control => {
-            let paired = i.peer_key.and_then(|k| remote::book().viewer(&k).cloned());
+            // Paired, or of this computer's account (who else the gateway lets call here).
+            let paired = i.peer_key.and_then(|k| {
+                let account = remote::admits_account().then(|| remote::Paired { key: remote::hex(&k), node: node.clone(), name: name.clone(), added: 0 });
+                remote::book().viewer(&k).cloned().or(account)
+            });
             let Some(paired) = paired else {
                 log(format!("remote: {node} is not paired: refused"));
                 return s.close(remote::CLOSE_UNPAIRED, "not paired", LINGER);
             };
+            if paired.added == 0 {
+                log(format!("remote: {node} is of this account"));
+            }
             let opened = remote::open_channels(s).and_then(|c| {
                 let files = remote::open_files(s, remote::CH_FILES)?;
                 s.accept()?;
