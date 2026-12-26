@@ -36,7 +36,7 @@ env:
   CARGO_TERM_COLOR: always
   # The engine of remote connections: FastPeer's libfastp2p, built from this commit of
   # leeechsh/fastpeer (its session API is on main from 49576c2 on). Change it to take another engine.
-  FASTPEER_COMMIT: 49576c2eeb9f898f0690b887b2871729adb8c253
+  FASTPEER_COMMIT: 578459a05c4ac5513982a89296391b8b10caf0f2
 
 jobs:
   # Built whole, as FastPeer's own workflow builds it (the target `fastp2p` is also the name of the
