@@ -15,6 +15,7 @@
 //! - [`stream`]: stream size from the display, the request, the viewer's window.
 //! - [`session`]: one viewer: dispatch, the 500 ms control loop, privacy screen, clipboard, files.
 //! - `remote`: sessions from paired devices through FastPeer, and pairing.
+//! - `second_screen`: 副屏: where the viewer's display goes on this computer's desktop.
 //! - [`server`]: listening, discovery, one session at a time.
 //! - [`wheel`]: whole wheel notches out of trackpad steps, for programs that count them.
 //! - [`telemetry_log`]: the JSONL log of every interval and change (for tuning and the self-test).
@@ -28,6 +29,7 @@ pub mod reason;
 pub mod regions;
 mod remote;
 pub mod screens;
+mod second_screen;
 pub mod server;
 pub mod session;
 pub mod stats;

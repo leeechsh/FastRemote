@@ -1,11 +1,16 @@
-//! Viewer window: input capture, local (Mac-shaped) cursor, self-drawn title bar / edge toolbar + menus,
+//! Viewer window: input capture, local (Mac-shaped) cursor, self-drawn title bar, what lies on the
+//! picture in fullscreen, menus,
 //! game mode (locked relative mouse), clipboard sync, and the connection itself,
 //! which is replaced in place when a stream setting changes.
 
 #[path = "chrome.rs"]
 mod chrome;
+#[path = "overlay.rs"]
+mod overlay;
 #[path = "place.rs"]
 mod place;
+#[path = "screen_card.rs"]
+mod screen_card;
 #[path = "xfer.rs"]
 mod xfer;
 
@@ -17,14 +22,16 @@ use super::renderer::fit;
 use super::{
     clipboard, post, shell, CbGuard, Shared, Stream, WM_APP_CONNECTED, WM_APP_EVENTS, WM_APP_FATAL,
     WM_APP_CLIP_NOTICE, WM_APP_FILES, WM_APP_FILE_EVENTS, WM_APP_NO_444, WM_APP_HOTKEY, WM_APP_MENU, WM_APP_PASTE, WM_APP_PING,
-    WM_APP_CLIP_IMAGE, WM_APP_STREAM_SIZE, WM_APP_VIDEO_STUCK,
+    WM_APP_CLIP_IMAGE, WM_APP_HANDS_OFF, WM_APP_STREAM_SIZE, WM_APP_VIDEO_STUCK,
 };
 use crate::files::{Dir, FileEvent, FileLink, PasteStart, Purpose};
 use std::path::PathBuf;
 use crate::config::Settings;
 use crate::net::{Client, Closer, Event, InputSender, SessionInfo, Stats};
 use crate::session::{bye_message, SessionCtl, SessionRequest};
+use uulan_core::keymap::KeyMap;
 use uulan_core::proto::ScrollKind;
+use uulan_core::overlay::StatsView;
 use uulan_core::session_ui::{self, Action, Cmd, Entry, Icon, MenuKind, Tool, Viewer};
 use anyhow::{anyhow, Result};
 use std::cell::{Cell, RefCell};
@@ -49,7 +56,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// The monitor the session window will open on: Hello's screen trailer (net::Params::screen).
 pub(super) fn session_screen(req: &SessionRequest) -> Option<(u16, u16, u16)> {
-    place::screen(&req.settings.window_places, place::Memory::new(&req.addr, req.port).host())
+    place::screen(&req.settings.window_places, place::Memory::new(req).host())
 }
 
 pub struct Config {
@@ -79,12 +86,14 @@ const SC_M: u16 = 0x32;
 const SC_G: u16 = 0x22;
 const SC_T: u16 = 0x14;
 const SC_O: u16 = 0x18;
+const SC_D: u16 = 0x20;
 
 fn scancode_hotkey(sc: u16) -> Option<Action> {
     let letter = match sc {
         SC_F => 'F',
         SC_G => 'G',
         SC_O => 'O',
+        SC_D => 'D',
         SC_T => 'T',
         SC_S => 'S',
         SC_M => 'M',
@@ -141,13 +150,8 @@ struct Ui {
     active: Cell<bool>,
     title_hover: Cell<Option<Btn>>,
     title_press: Cell<Option<Btn>>,
-    edge_hover: Cell<bool>,
-    edge_press: Cell<bool>,
-    /// The menu is open from the floating button (drawn lit).
-    edge_menu: Cell<bool>,
-    /// (cursor x, window x at press, dragging)
-    edge_drag: Cell<Option<(i32, i32, bool)>>,
-    edge_shape: Cell<(i32, i32)>,
+    /// The floating button's state and the statistics panel (overlay.rs).
+    overlay: overlay::Overlay,
     /// DWM frame set to dark (None: not set yet).
     frame_dark: Cell<Option<bool>>,
     ctl: SessionCtl,
@@ -216,8 +220,12 @@ struct Ui {
     bar_size: Cell<(i32, i32)>,
     stats_short: RefCell<String>,
     notice: RefCell<Option<(String, Instant)>>,
+    /// The session began (for the statistics panel).
+    started: Instant,
     /// Where the window was when it closed (remembered per host in the settings).
     place: place::Memory,
+    /// This window as the host's second screen.
+    screen: screen_card::Screen,
 }
 
 thread_local! {
@@ -296,10 +304,12 @@ fn register_classes(hinst: HINSTANCE) -> bool {
             lpszClassName: EDGE_CLASS,
             ..Default::default()
         };
+        let card = WNDCLASSEXW { lpfnWndProc: Some(screen_card::proc), lpszClassName: screen_card::CLASS, ..edge };
         RegisterClassExW(&view) != 0
             && RegisterClassExW(&video) != 0
             && RegisterClassExW(&bar) != 0
             && RegisterClassExW(&edge) != 0
+            && RegisterClassExW(&card) != 0
     })
 }
 
@@ -336,7 +346,8 @@ pub fn create(cfg: Config, client: Client) -> Result<Handle> {
         // On the monitor, at the spot and size the window had when this host's (else the last)
         // session closed; centered on the primary monitor at the default size if there is none
         // or that monitor is gone. Created right there, so it starts with that monitor's DPI.
-        let place = place::Memory::new(&cfg.req.addr, cfg.req.port);
+        let place = place::Memory::new(&cfg.req);
+        let screen = screen_card::Screen::new(&cfg.req);
         let start = place::start(&cfg.req.settings.window_places, place.host(), |work, dpi| default_size(video, work, dpi));
         let (x, y, w, h) = start.as_ref().map_or((CW_USEDEFAULT, CW_USEDEFAULT, 800, 600), |s| {
             (s.rect.left, s.rect.top, s.rect.right - s.rect.left, s.rect.bottom - s.rect.top)
@@ -393,7 +404,7 @@ pub fn create(cfg: Config, client: Client) -> Result<Handle> {
             None,
         )?;
         let _ = SetLayeredWindowAttributes(bar, COLORREF(0), 230, LWA_ALPHA);
-        // Fullscreen edge tab / toolbar panel.
+        // Fullscreen floating button.
         let edge = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
             EDGE_CLASS,
@@ -408,10 +419,28 @@ pub fn create(cfg: Config, client: Client) -> Result<Handle> {
             hinst,
             None,
         )?;
-        let _ = SetLayeredWindowAttributes(edge, COLORREF(0), 238, LWA_ALPHA);
-        // Files dropped on the session window go to the other computer.
-        shell::accept_drops(hwnd);
-        shell::accept_drops(video_wnd);
+        if screen.on {
+            let card = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+                screen_card::CLASS,
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                hwnd,
+                None,
+                hinst,
+                None,
+            )?;
+            let _ = SetLayeredWindowAttributes(card, COLORREF(0), 238, LWA_ALPHA);
+            screen.wnd.set(card);
+        } else {
+            // Files dropped on the session window go to the other computer.
+            shell::accept_drops(hwnd);
+            shell::accept_drops(video_wnd);
+        }
         let dpi = GetDpiForWindow(hwnd).max(96);
         let scale = dpi as f32 / 96.0;
 
@@ -437,11 +466,7 @@ pub fn create(cfg: Config, client: Client) -> Result<Handle> {
             active: Cell::new(true),
             title_hover: Cell::new(None),
             title_press: Cell::new(None),
-            edge_hover: Cell::new(false),
-            edge_press: Cell::new(false),
-            edge_menu: Cell::new(false),
-            edge_drag: Cell::new(None),
-            edge_shape: Cell::new((0, 0)),
+            overlay: Default::default(),
             frame_dark: Cell::new(None),
             last_privacy_rev: Cell::new(cfg.ctl.privacy_image_rev.load(Relaxed)),
             ctl: cfg.ctl,
@@ -492,7 +517,9 @@ pub fn create(cfg: Config, client: Client) -> Result<Handle> {
             bar_size: Cell::new((0, 0)),
             stats_short: RefCell::new(String::new()),
             notice: RefCell::new(None),
+            started: Instant::now(),
             place,
+            screen,
         });
         UI.with(|u| *u.borrow_mut() = Some(ui.clone()));
 
@@ -533,9 +560,11 @@ impl Handle {
         let ui = ui().expect("ui state");
         unsafe {
             let _ = ShowWindow(self.hwnd, if self.maximize { SW_SHOWMAXIMIZED } else { SW_SHOW });
-            if ui.req.borrow().settings.fullscreen {
+            let fullscreen = ui.req.borrow().settings.fullscreen;
+            if fullscreen || ui.screen.on {
                 ui.toggle_fullscreen();
             }
+            ui.keep_awake(true);
             ui.update_bar();
             super::log_crumb("show_window_ok");
             let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), self.hinst, 0)?;
@@ -565,6 +594,7 @@ impl Handle {
             }
             raw_mouse_leave(self.hwnd);
             clip_release(self.hwnd);
+            ui.keep_awake(false);
             let _ = DeleteObject(ui.font.get());
             let _ = DeleteObject(ui.glyph_font.get());
             let _ = DeleteObject(ui.cap_font.get());
@@ -615,6 +645,15 @@ impl Drop for Handle {
     }
 }
 
+/// The modifier keys as a host with `os` gets them: only a Mac's keyboard is another.
+fn host_keys(s: &Settings, os: u8) -> KeyMap {
+    if os == crate::proto::OS_MAC {
+        s.keys()
+    } else {
+        KeyMap::DIRECT
+    }
+}
+
 /// A precision touchpad, or a wheel some tool smooths, sends anything but whole notches.
 fn scroll_kind(delta: i16) -> ScrollKind {
     if delta % 120 != 0 {
@@ -651,6 +690,7 @@ unsafe fn populate_menu(menu: HMENU, entries: &[Entry], icons: (i32, COLORREF)) 
     for e in entries {
         match e {
             Entry::Separator => add_item(menu, MF_SEPARATOR, 0, ""),
+            Entry::Header(label) => add_item(menu, MF_STRING | MF_GRAYED, 0, label),
             Entry::Sub { label, icon, items } => {
                 if let Ok(sub) = CreatePopupMenu() {
                     populate_menu(sub, items, icons);
@@ -721,11 +761,10 @@ impl Ui {
                 }
             });
         }
-        // Ctrl<->Command only applies to a Mac host.
-        input.swap_ctrl_cmd.store(
-            self.req.borrow().settings.swap_ctrl_cmd && info.host_os == crate::proto::OS_MAC,
-            Relaxed,
-        );
+        input.set_keys(host_keys(&self.req.borrow().settings, info.host_os));
+        if self.screen.on {
+            input.set_input_on(self.screen.input.get());
+        }
         let _ = self.streams.send(Stream {
             frames,
             video: (info.width, info.height),
@@ -748,6 +787,9 @@ impl Ui {
         self.watch.borrow_mut().reset();
         self.local_shelf.clear();
         self.video.set((info.width, info.height));
+        if gen > 1 {
+            self.ctl.notify_display_picked(info.display_id);
+        }
         {
             let mut r = self.req.borrow_mut();
             r.display_id = info.display_id;
@@ -814,7 +856,8 @@ impl Ui {
             params.viewport = Some((w.min(u16::MAX as u32) as u16, h.min(u16::MAX as u32) as u16));
         }
         // The monitor the window is on now (it may have moved since the first connect).
-        if let Some(s) = place::window_screen(self.hwnd) {
+        // A second screen's monitor stays the one it was made as.
+        if let Some(s) = place::window_screen(self.hwnd).filter(|_| !self.screen.on) {
             params.screen = Some(s);
         }
         params.resume_privacy = self.privacy.get().reapply().is_some();
@@ -1009,12 +1052,12 @@ impl Ui {
                     }
                 }
                 Event::Notice(text) => self.set_notice(&text),
+                Event::SecondScreen(side) => self.placed(side),
                 Event::Chroma(chroma_444) => {
                     if let Some(c) = self.conn.borrow_mut().as_mut() {
                         c.info.chroma_444 = chroma_444;
                     }
-                    self.req.borrow_mut().settings.chroma_444 = chroma_444;
-                    self.good.borrow_mut().settings.chroma_444 = chroma_444;
+                    // (The setting stays as the user has it: this is what this host can do.)
                     self.tick_stats();
                     if !chroma_444 {
                         self.set_notice("对端已回退到 4:2:0（不支持 4:4:4）");
@@ -1457,6 +1500,9 @@ impl Ui {
     }
 
     fn current_cursor(&self) -> HCURSOR {
+        if !self.screen.input.get() {
+            return if self.screen.idle.get() { HCURSOR::default() } else { self.arrow };
+        }
         // Hidden only when the host draws it into the video: hosts that can't keep sending pointer
         // shapes, and hiding ours then would leave no pointer at all. Game mode locks the mouse.
         let in_video = self.conn.borrow().as_ref().is_some_and(|c| c.info.cursor_in_video);
@@ -1491,6 +1537,12 @@ impl Ui {
     }
 
     fn button(&self, b: u8, down: bool, l: LPARAM) {
+        if !self.screen.input.get() {
+            if down {
+                self.hands_off();
+            }
+            return;
+        }
         let bit = 1u32 << b;
         let before = self.buttons.get();
         if down {
@@ -1631,6 +1683,15 @@ impl Ui {
     }
 
     fn toggle_fullscreen(&self) {
+        self.switch_fullscreen();
+        // (A second screen always starts in fullscreen: no setting of an ordinary session's.)
+        if !self.screen.on {
+            self.req.borrow_mut().settings.fullscreen = self.fullscreen();
+            self.report_settings();
+        }
+    }
+
+    fn switch_fullscreen(&self) {
         unsafe {
             let hwnd = self.hwnd;
             match self.saved.take() {
@@ -1672,13 +1733,11 @@ impl Ui {
                 }
             }
         }
-        self.req.borrow_mut().settings.fullscreen = self.fullscreen();
-        self.report_settings();
         unsafe {
             // Shown again by update_bar, on top.
             let _ = ShowWindow(self.edge, SW_HIDE);
         }
-        self.edge_shape.set((0, 0));
+        self.reset_overlay();
         self.layout();
         self.clip();
         self.update_bar();
@@ -1686,7 +1745,8 @@ impl Ui {
 
     fn minimize(&self) {
         if self.fullscreen() {
-            self.toggle_fullscreen();
+            // Only to get out of the way: the next session still opens in fullscreen.
+            self.switch_fullscreen();
         }
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
@@ -1706,6 +1766,18 @@ impl Ui {
         let (sw, sh) = if ss != 0 { ((ss >> 32) as u32, ss as u32) } else { (i.width, i.height) };
         let mbps = s.bytes as f64 * 8.0 / 1e6;
         let tgt_fps = if s.target_fps > 0 { s.target_fps } else { i.fps };
+        *self.overlay.view.borrow_mut() = StatsView {
+            elapsed_s: self.started.elapsed().as_secs(),
+            width: sw,
+            height: sh,
+            codec: codec.clone(),
+            fps: s.rendered,
+            target_fps: (tgt_fps != i.fps).then_some(tgt_fps),
+            mbps,
+            latency_ms: Some(s.latency_avg_ms),
+            rtt_ms: s.rtt_ms,
+            loss: s.loss,
+        };
         let fps_tag = if tgt_fps != i.fps {
             format!("{}/{} fps", s.rendered, tgt_fps)
         } else {
@@ -1726,7 +1798,7 @@ impl Ui {
 
     /// Taskbar / Alt-Tab text; the stats live in the title bar we draw.
     fn update_title(&self) {
-        let title = format!("FastRemote — {}", self.host_name());
+        let title = format!("FastRemote — {}{}", self.host_name(), if self.screen.on { " 的副屏" } else { "" });
         unsafe {
             let _ = SetWindowTextW(self.hwnd, &HSTRING::from(title));
         }
@@ -1752,12 +1824,14 @@ impl Ui {
         self.update_bar();
     }
 
-    /// Title bar, fullscreen edge tab and notice toast.
+    /// Title bar, what lies on the picture in fullscreen, notice toast, transfer bar.
     fn update_bar(&self) {
         self.invalidate_title();
         self.update_edge();
+        self.update_stats_panel();
         self.update_toast();
         self.update_xfer();
+        self.place_card(false);
     }
 
     // ---- menu -------------------------------------------------------------------
@@ -1782,11 +1856,12 @@ impl Ui {
             game: self.game.get(),
             privacy: self.privacy.get(),
             transfers: self.transfers_active(),
+            as_screen: self.screen.as_screen(),
         };
         f(&st)
     }
 
-    /// Hotkey / legacy entry: the full menu under the "more" button (or the floating button).
+    /// Hotkey: 控制中心 under its button in the title bar, or at the floating button.
     fn open_menu(&self) {
         let anchor = if self.fullscreen() {
             let mut r = RECT::default();
@@ -1800,7 +1875,7 @@ impl Ui {
             }
             r
         } else {
-            self.title_button_rect(Btn::Tool(Tool::More))
+            self.title_button_rect(Btn::Tool(Tool::Center))
         };
         self.popup_menu(MenuKind::Full, POINT { x: anchor.left, y: anchor.bottom + 2 });
     }
@@ -1816,11 +1891,11 @@ impl Ui {
     }
 
     fn popup_menu(&self, kind: MenuKind, pt: POINT) {
-        self.popup_menu_aligned(kind, pt, false);
+        self.popup_menu_aligned(kind, pt, TPM_LEFTALIGN | TPM_TOPALIGN);
     }
 
-    /// `right`: the menu's right edge at `pt` (it opens to the left).
-    pub(super) fn popup_menu_aligned(&self, kind: MenuKind, pt: POINT, right: bool) {
+    /// `align`: which corner of the menu is at `pt`.
+    pub(super) fn popup_menu_aligned(&self, kind: MenuKind, pt: POINT, align: TRACK_POPUP_MENU_FLAGS) {
         let Some(menu) = self.build_menu(kind) else { return };
         unsafe {
             // Keys typed while the menu is open belong to the menu, not the remote host.
@@ -1829,7 +1904,7 @@ impl Ui {
             let _ = SetForegroundWindow(self.hwnd);
             let cmd = TrackPopupMenu(
                 menu,
-                TPM_RETURNCMD | TPM_NONOTIFY | TPM_TOPALIGN | if right { TPM_RIGHTALIGN } else { TPM_LEFTALIGN },
+                TPM_RETURNCMD | TPM_NONOTIFY | align,
                 pt.x,
                 pt.y,
                 0,
@@ -1856,7 +1931,17 @@ impl Ui {
     }
 
     fn run_cmd(&self, cmd: Cmd) {
+        if self.screen.on && !session_ui::for_screen(cmd) {
+            return;
+        }
         let conn_info = self.conn.borrow().as_ref().map(|c| (c.info.host_os, c.info.displays.clone()));
+        let cmd = match (cmd, &conn_info) {
+            (Cmd::NextDisplay, Some((_, displays))) => match session_ui::next_display(displays, self.req.borrow().display_id) {
+                Some(k) => Cmd::Display(k),
+                None => return self.set_notice("对方只有一个显示屏"),
+            },
+            _ => cmd,
+        };
         let mut reconnect = false;
         {
             let mut r = self.req.borrow_mut();
@@ -1865,12 +1950,9 @@ impl Ui {
                 match cmd {
                     Cmd::Resolution(_) => r.size_override = None,
                     Cmd::Quality(_) => r.bitrate_override = None,
-                    Cmd::SwapCtrlCmd => {
+                    Cmd::MapKey(..) | Cmd::ResetKeys => {
                         if let Some(c) = self.conn.borrow().as_ref() {
-                            c.input.release_all();
-                            c.input
-                                .swap_ctrl_cmd
-                                .store(r.settings.swap_ctrl_cmd && c.info.host_os == crate::proto::OS_MAC, Relaxed);
+                            c.input.set_keys(host_keys(&r.settings, c.info.host_os));
                         }
                     }
                     Cmd::Vsync => self.shared.vsync.store(r.settings.vsync, Relaxed),
@@ -1893,10 +1975,24 @@ impl Ui {
             Cmd::Fullscreen => self.toggle_fullscreen(),
             Cmd::Game => self.toggle_game(),
             Cmd::Minimize => self.minimize(),
+            Cmd::Place(side) => {
+                if let Some(i) = self.input() {
+                    i.move_second_screen(side);
+                }
+            }
+            Cmd::ScreenInput => {
+                let on = self.req.borrow().settings.second_screen_input;
+                self.set_screen_input(on);
+            }
             Cmd::Disconnect => unsafe {
                 let _ = DestroyWindow(self.hwnd);
                 return;
             },
+            // (Hotkey S: say why nothing shows.)
+            Cmd::Stats if self.game.get() && self.fullscreen() => {
+                let on = self.req.borrow().settings.show_stats;
+                self.set_notice(if on { "统计已打开，退出游戏模式后显示" } else { "统计已关闭" });
+            }
             Cmd::Refresh => {
                 if let Some(i) = self.input() {
                     i.request_keyframe();
@@ -2042,6 +2138,10 @@ impl Ui {
             self.swallowed.borrow_mut().push(sc);
             post(self.hwnd.0 as isize, WM_APP_HOTKEY, sc as usize);
             return true;
+        }
+        if !self.screen.input.get() {
+            self.local_key(k);
+            return false;
         }
         if !up && self.pastes_files(sc) {
             let mut sw = self.swallowed.borrow_mut();
@@ -2211,28 +2311,23 @@ unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 
 unsafe extern "system" fn edge_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let _cb = CbGuard::enter(5, hwnd, msg, wparam.0, lparam.0 as usize);
+    // (Nothing to paint: show_edge hands Windows the picture.)
     let Some(ui) = ui().filter(|u| u.edge == hwnd) else {
-        if msg == WM_PAINT {
-            let mut ps = PAINTSTRUCT::default();
-            BeginPaint(hwnd, &mut ps);
-            let _ = EndPaint(hwnd, &ps);
-            return LRESULT(0);
-        }
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     };
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_ERASEBKGND => LRESULT(1),
-        WM_PAINT => {
-            ui.paint_edge();
-            LRESULT(0)
-        }
         WM_SETCURSOR => {
             SetCursor(ui.arrow);
             LRESULT(1)
         }
-        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSELEAVE => {
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSELEAVE | WM_CAPTURECHANGED => {
             ui.edge_mouse(msg, lo(lparam), hi(lparam));
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            ui.edge_timer(wparam.0);
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -2261,7 +2356,8 @@ unsafe extern "system" fn video_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            if !ui.game.get() {
+            ui.pointer_moved((lo(lparam), hi(lparam)));
+            if !ui.game.get() && ui.screen.input.get() {
                 const MK_LBUTTON: usize = 0x0001;
                 if ui.buttons.get() & 1 != 0 && (wparam.0 & MK_LBUTTON) == 0 {
                     // Self-heal a missed WM_LBUTTONUP so the Mac never gets stuck dragging.
@@ -2417,6 +2513,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if let Some(i) = ui.input() {
                     i.set_visible(!minimized);
                 }
+                ui.keep_awake(!minimized);
                 // A size from right before it was minimized, or a connection since, went unreported.
                 SetTimer(hwnd, 3, 400, None);
             }
@@ -2489,6 +2586,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         // The wheel goes to the focus window (this one): forward it when over the video.
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL if !ui.screen.input.get() => {
+            if ui.cursor_inside() {
+                ui.hands_off();
+            }
+            LRESULT(0)
+        }
         WM_MOUSEWHEEL => {
             if ui.cursor_inside() {
                 if let Some(i) = ui.input() {
@@ -2545,6 +2648,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let _ = KillTimer(hwnd, TIMER_CLIP_RETRY);
                 ui.on_clipboard_update();
                 ui.sync_local_files_if_needed();
+            } else if wparam.0 == screen_card::TIMER_CARD {
+                ui.hide_card();
+            } else if wparam.0 == screen_card::TIMER_IDLE {
+                ui.pointer_rested();
             } else if wparam.0 == TIMER_VIDEO_FREED {
                 let _ = KillTimer(hwnd, TIMER_VIDEO_FREED);
                 ui.layout();
@@ -2591,7 +2698,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let old = ui.cap_font.replace(chrome::make_glyph_font(10.0 * sc));
             let _ = DeleteObject(old);
             ui.bar_size.set((0, 0));
-            ui.edge_shape.set((0, 0));
+            ui.reset_overlay();
             ui.layout();
             ui.update_bar();
             LRESULT(0)
@@ -2632,6 +2739,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             ui.on_file_events();
             LRESULT(0)
         }
+        WM_APP_HANDS_OFF => {
+            ui.hands_off();
+            LRESULT(0)
+        }
         WM_APP_PASTE => {
             ui.on_paste_key();
             LRESULT(0)
@@ -2668,6 +2779,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_DESTROY => {
             ui.shared.quit.store(true, Relaxed);
+            // Ended here, not broken off: the host needn't keep the display for a reconnect.
+            if ui.screen.on && ui.shared.fatal.lock().unwrap().is_none() {
+                if let Some(i) = ui.input() {
+                    i.end_second_screen();
+                }
+            }
             raw_mouse_leave(hwnd);
             clip_release(hwnd);
             // Remembered for this host's next session (the window still exists here).

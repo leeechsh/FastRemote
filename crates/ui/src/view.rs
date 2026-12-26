@@ -1,6 +1,8 @@
-//! The main window: a title bar, a navigation panel, four pages (设备 / 本机 / 设置 / 关于) and a
+//! The main window: a title bar, a navigation panel, five pages (设备 / 副屏 / 本机 / 设置 / 关于) and a
 //! status bar. Styled after Zed (One Light / One Dark, see theme.rs): quiet surfaces, thin
 //! borders, settings as rows in bordered groups.
+
+mod screen;
 
 use crate::state::*;
 use crate::theme;
@@ -18,6 +20,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use uulan_core::config::{node_of, Appearance, CodecPref, Quality, Resolution, SavedHost, FPS_CHOICES};
 use uulan_core::discovery::Found;
+use uulan_core::keymap::{KeyMap, ModKey};
 use uulan_core::proto::{DisplayInfo, OS_MAC, OS_WINDOWS};
 
 mod remote;
@@ -109,6 +112,11 @@ pub struct MainView {
     /// The saved device the connect form was filled from, while the address field still says
     /// what it was filled with.
     picked: Option<Picked>,
+    /// 副屏: the computer whose password is being asked for, and the field.
+    screen_pw_for: Option<(String, u16)>,
+    /// 副屏: 让这台电脑当副屏 is picked, not 给这台电脑加一块屏.
+    be_screen: bool,
+    screen_pw: Entity<InputState>,
     _subs: Vec<Subscription>,
 }
 
@@ -164,6 +172,7 @@ impl MainView {
         let pair_code = cx.new(|cx| InputState::new(window, cx).placeholder("6 位数字"));
         let node_name = cx.new(|cx| InputState::new(window, cx).placeholder("8 到 31 个字母、数字、- 或 _"));
         let add_node = cx.new(|cx| InputState::new(window, cx).placeholder("设备名，例如 Office-PC-1a2b3c"));
+        let screen_pw = cx.new(|cx| InputState::new(window, cx).placeholder("主电脑上显示的密码").masked(true));
         let resolution = cx.new(|cx| SelectState::new(res_choices(), Some(IndexPath::new(res_ix)), window, cx));
         let codec_items: Choices = CodecPref::ALL.iter().map(|c| codec_label(*c, hevc).into()).collect();
         let codec = cx.new(|cx| SelectState::new(codec_items, Some(IndexPath::new(codec_ix)), window, cx));
@@ -196,6 +205,11 @@ impl MainView {
         subs.push(cx.subscribe_in(&password, window, |this, _, ev: &InputEvent, _, cx| {
             if let InputEvent::PressEnter { .. } = ev {
                 this.connect(cx);
+            }
+        }));
+        subs.push(cx.subscribe_in(&screen_pw, window, |this, _, ev: &InputEvent, _, cx| {
+            if let InputEvent::PressEnter { .. } = ev {
+                this.start_with_password(cx);
             }
         }));
         subs.push(cx.subscribe_in(&host_pw, window, |this, _, ev: &InputEvent, _, cx| match ev {
@@ -299,6 +313,9 @@ impl MainView {
             seen_connected,
             seen_epoch,
             picked: None,
+            screen_pw_for: None,
+            be_screen: false,
+            screen_pw,
             _subs: subs,
         };
         // Preselect the most recent device.
@@ -575,6 +592,7 @@ impl MainView {
             .p_2()
             .gap_0p5()
             .child(nav("nav-devices", IconName::Monitor, Page::Devices, cx))
+            .child(nav("nav-screen", IconName::MonitorSmartphone, Page::Screen, cx))
             .child(nav("nav-host", IconName::ScreenShare, Page::Host, cx))
             .child(nav("nav-settings", IconName::Settings, Page::Settings, cx))
             .child(nav("nav-about", IconName::Info, Page::About, cx))
@@ -586,7 +604,13 @@ impl MainView {
         let host = if !s.host_supported() {
             None
         } else if let Some(p) = &s.host_peer {
-            Some((theme.success, format!("被控中 · {}", p.split(" · ").next().unwrap_or(p))))
+            Some((
+                theme.success,
+                match &p.second_screen {
+                    Some(d) => uulan_core::second_screen::shown_text(d),
+                    None => format!("被控中 · {}", p.text.split(" · ").next().unwrap_or(&p.text)),
+                },
+            ))
         } else if s.host_on {
             Some((theme.success, "允许被控 · 等待连接".to_string()))
         } else {
@@ -612,11 +636,11 @@ impl MainView {
         let connecting = s.running.len() - connected.len();
         let session = match (connected.as_slice(), connecting) {
             ([], 0) => None,
-            ([r], 0) => Some((theme.success, format!("正在控制 {}", r.name))),
-            (c, 0) => Some((theme.success, format!("正在控制 {} 台设备", c.len()))),
+            ([r], 0) => Some((theme.success, r.doing())),
+            (c, 0) => Some((theme.success, format!("正在连着 {} 台设备", c.len()))),
             ([], 1) => Some((theme.ring, format!("正在连接 {}…", s.running[0].name))),
             ([], n) => Some((theme.ring, format!("正在连接 {n} 台设备…"))),
-            (c, n) => Some((theme.success, format!("正在控制 {} 台设备，{n} 台连接中", c.len()))),
+            (c, n) => Some((theme.success, format!("正在连着 {} 台设备，{n} 台连接中", c.len()))),
         };
         h_flex()
             .h(px(26.))
@@ -642,9 +666,11 @@ impl MainView {
         let mine = self.my_devices_block(target.as_ref(), cx);
         let s = self.state.read(cx);
         let scanning = s.scanning;
-        // (address, port) → connected, of each running session.
-        let sessions: Vec<(String, u16, bool)> = s.running.iter().map(|r| (r.addr.clone(), r.port, r.connected())).collect();
-        let session_at = |a: &str, p: u16| sessions.iter().find(|(x, y, _)| x == a && *y == p).map(|(_, _, c)| *c);
+        // (address, port) → connected (and as its second screen), of each running session.
+        let sessions: Vec<(String, u16, bool, bool)> =
+            s.running.iter().map(|r| (r.addr.clone(), r.port, r.connected(), r.second_screen)).collect();
+        let session_at = |a: &str, p: u16| sessions.iter().find(|(x, y, ..)| x == a && *y == p).map(|(_, _, c, _)| *c);
+        let is_screen_of = |a: &str, p: u16| sessions.iter().any(|(x, y, _, screen)| x == a && *y == p && *screen);
         let found = s.found.clone();
         // Sessions to addresses in neither list, then the saved devices that aren't in the list above
         // under any address, and those with a session on an address that isn't in it.
@@ -687,6 +713,7 @@ impl MainView {
                 // Reached by its address though discovery doesn't answer (another network).
                 let session = session_at(&h.addr, h.port);
                 let sub = match session {
+                    Some(true) if is_screen_of(&h.addr, h.port) => format!("{}  ·  正在当它的副屏", target_string(&h.addr, h.port)),
                     Some(true) => format!("{}  ·  正在控制", target_string(&h.addr, h.port)),
                     Some(false) => format!("{}  ·  正在连接…", target_string(&h.addr, h.port)),
                     // Not asked before connecting.
@@ -766,8 +793,10 @@ impl MainView {
             None => shown,
         };
         let port = f.port;
-        let session = self.state.read(cx).session_for(&addr, port).map(|r| r.connected());
+        let running = self.state.read(cx).session_for(&addr, port);
+        let (session, as_screen) = (running.map(|r| r.connected()), running.is_some_and(|r| r.second_screen));
         let sub = match session {
+            Some(true) if as_screen => format!("{sub}  ·  正在当它的副屏"),
             Some(true) => format!("{sub}  ·  正在控制"),
             Some(false) => format!("{sub}  ·  正在连接…"),
             None => sub,
@@ -891,7 +920,7 @@ impl MainView {
         };
         let summary: AnyElement = match session {
             Some(r) if r.connected() => {
-                status_item(theme.success, format!("正在控制 {}（这里的设置从下次连接起生效）", r.name)).into_any_element()
+                status_item(theme.success, format!("{}（这里的设置从下次连接起生效）", r.doing())).into_any_element()
             }
             Some(r) => status_item(theme.ring, format!("正在连接 {}…", r.name)).into_any_element(),
             None => div()
@@ -922,9 +951,9 @@ impl MainView {
                 Some(st)
             } else if r.connected() {
                 Some(if cfg!(target_os = "macos") {
-                    "远程窗口已打开。⌃⌥⇧Q 断开，⌃⌥⇧O 打开菜单。".to_string()
+                    "远程窗口已打开。⌃⌥⇧Q 断开，⌃⌥⇧O 打开控制中心。".to_string()
                 } else {
-                    "远程窗口已打开。Ctrl+Alt+Shift+Q 断开，Ctrl+Alt+Shift+O 打开菜单。".to_string()
+                    "远程窗口已打开。Ctrl+Alt+Shift+Q 断开，Ctrl+Alt+Shift+O 打开控制中心。".to_string()
                 })
             } else {
                 None
@@ -1095,7 +1124,7 @@ impl MainView {
                     (Some(e), _) => e.clone(),
                     (None, Some(n)) => n.clone(),
                     (None, None) => {
-                        "开启隐私屏时在对方电脑屏幕上显示的画面；不设置就是黑屏。会话中也可以在菜单「隐私屏图片」里随时更换。".into()
+                        "开启隐私屏时在对方电脑屏幕上显示的画面；不设置就是黑屏。会话中也可以在「安全 › 隐私屏图片」里随时更换。".into()
                     }
                 }
                 .into(),
@@ -1229,12 +1258,18 @@ impl MainView {
         let status: AnyElement = match (&peer, on) {
             (Some(p), _) => h_flex()
                 .gap_3()
-                .child(status_item(theme.success, format!("正在被控制：{p}")))
+                .child(status_item(
+                    theme.success,
+                    match &p.second_screen {
+                        Some(d) => format!("{}（{}）", uulan_core::second_screen::shown_text(d), p.text.split(" · ").next().unwrap_or("")),
+                        None => format!("正在被控制：{}", p.text),
+                    },
+                ))
                 .child(
                     Button::new("host-disconnect")
                         .danger()
                         .xsmall()
-                        .label("断开")
+                        .label(if p.second_screen.is_some() { "结束副屏" } else { "断开" })
                         .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, _| s.host_disconnect()))),
                 )
                 .into_any_element(),
@@ -1477,7 +1512,7 @@ impl MainView {
         let (wanted, port, error, host_on) = (s.cfg.host.web, s.host_web, s.host_web_error.clone(), s.host_on);
         let mut g = group(&theme).child(setting_row(
             "允许用浏览器控制这台电脑",
-            Some("手机、平板或别的电脑不用装 FastRemote，在浏览器里打开网址、输入上面的密码就能控制。打开网页的设备还能经过这台电脑，连接同一局域网里其他开着 uulan 的电脑（同样要输入那台的密码）。".into()),
+            Some("手机、平板或别的电脑不用装 FastRemote，在浏览器里打开网址、输入上面的密码就能控制。打开网页的设备还能经过这台电脑，连接同一局域网里其他开着 FastRemote 的电脑（同样要输入那台的密码）。".into()),
             Switch::new("host-web").checked(wanted).on_click(cx.listener(|this, c: &bool, _, cx| {
                 let c = *c;
                 this.state.update(cx, |s, cx| s.set_host_web(c, cx));
@@ -1575,20 +1610,16 @@ impl MainView {
         } else {
             "开启后局域网小字与代码边缘更锐利，需双方硬件支持；不支持时自动回退 4:2:0"
         };
-        let (swap_title, swap_tip) = if cfg!(target_os = "macos") {
-            ("⌘ 与 Control 互换", "控制 Windows 时，⌘C/V/Z 等快捷键自动变成对方的 Ctrl+C/V/Z")
-        } else {
-            ("Ctrl 与 Command 互换", "控制 Mac 时，Windows 的 Ctrl+C/V/Z 变成 Command+C/V/Z；Win 键变成 Control")
-        };
+        let key_map = self.key_map_rows(st.keys(), &theme, cx);
         let fullscreen_tip = if cfg!(target_os = "macos") {
             "连接后直接无边框全屏（⌃⌥⇧F 切换）"
         } else {
             "连接后直接无边框全屏（Ctrl+Alt+Shift+F 切换）"
         };
         let toolbar_tip = if cfg!(target_os = "macos") {
-            "全屏时屏幕顶部的小按钮，点一下打开菜单（⌃⌥⇧T）"
+            "屏幕边上的小按钮，点一下打开控制中心；不用时只露出一小片边，可以拖到任意一边（⌃⌥⇧T）"
         } else {
-            "全屏时屏幕顶部的小按钮，点一下打开菜单（Ctrl+Alt+Shift+T）"
+            "屏幕边上的小按钮，点一下打开控制中心；不用时只露出一小片边，可以拖到任意一边（Ctrl+Alt+Shift+T）"
         };
         let privacy_img = self.privacy_image_row(false, &theme, cx);
         let save_dir = self.save_dir_row(&theme, cx);
@@ -1616,7 +1647,7 @@ impl MainView {
             .gap_5()
             .child(page_header(
                 "设置",
-                if in_session { "保存在本机，从下次连接起生效：正在进行的会话在它的菜单里改" } else { "保存在本机，下次启动沿用" },
+                if in_session { "保存在本机，从下次连接起生效：正在进行的会话在它的控制中心里改" } else { "保存在本机，下次启动沿用" },
                 None,
                 &theme,
             ))
@@ -1630,7 +1661,7 @@ impl MainView {
                 ))),
             )
             .child(
-                v_flex().gap_2().child(section_with_hint("远程会话", "下次连接生效，会话中可在工具条里改", &theme)).child(
+                v_flex().gap_2().child(section_with_hint("远程会话", "下次连接生效；会话中在标题栏或控制中心里改，改完一样会保存", &theme)).child(
                     group(&theme)
                         .child(toggle("audio", "声音", "播放对方电脑的声音（48 kHz 立体声）", st.audio, |c, v| c.settings.audio = v, true, cx))
                         .child(toggle("clipboard", "剪贴板同步", "两边复制的文本与文件自动同步", st.clipboard, |c, v| c.settings.clipboard = v, false, cx))
@@ -1652,7 +1683,6 @@ impl MainView {
                             false,
                             &theme,
                         ))
-                        .child(toggle("swap", swap_title, swap_tip, st.swap_ctrl_cmd, |c, v| c.settings.swap_ctrl_cmd = v, false, cx))
                         .child(toggle("fullscreen", "全屏启动", fullscreen_tip, st.fullscreen, |c, v| c.settings.fullscreen = v, false, cx))
                         .when(cfg!(windows), |g| {
                             g.child(toggle(
@@ -1684,7 +1714,7 @@ impl MainView {
                         .child(toggle(
                             "stats",
                             "显示统计",
-                            "在标题栏和工具条显示帧率、延迟、码率",
+                            "帧率、码率、网络延迟等：窗口模式在标题栏，全屏时在右下角的半透明浮层",
                             st.show_stats,
                             |c, v| c.settings.show_stats = v,
                             false,
@@ -1694,6 +1724,7 @@ impl MainView {
                         .child(privacy_img),
                 ),
             )
+            .child(key_map)
             .child(
                 v_flex()
                     .gap_2()
@@ -1728,13 +1759,66 @@ impl MainView {
             .into_any_element()
     }
 
+    /// 按键映射: what each modifier key here is on a computer of the other kind, one to one.
+    fn key_map_rows(&self, keys: KeyMap, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let (here, there, hint) = if cfg!(target_os = "macos") {
+            (OS_MAC, OS_WINDOWS, "控制 Windows 时，这台 Mac 的修饰键对应对方的哪个键")
+        } else {
+            (OS_WINDOWS, OS_MAC, "控制 Mac 时，这台电脑的修饰键对应对方的哪个键")
+        };
+        let mut rows = group(theme);
+        for (i, key) in ModKey::ALL.into_iter().enumerate() {
+            let choice = segmented(
+                ["key-ctrl", "key-alt", "key-win"][i],
+                ModKey::ALL.iter().map(|k| k.name(there).to_string()).collect(),
+                ModKey::ALL.iter().position(|k| *k == keys.get(key)),
+                false,
+                theme,
+                cx.listener(move |this, ix: &usize, _, cx| {
+                    let Some(to) = ModKey::ALL.get(*ix).copied() else { return };
+                    this.set_key_map(cx, |keys| keys.set(key, to));
+                }),
+            );
+            let tip = match (key, keys == KeyMap::default()) {
+                (ModKey::Ctrl, true) if cfg!(windows) => Some("Ctrl+C/V/Z 就是对方的 ⌘C/V/Z".into()),
+                (ModKey::Win, true) if cfg!(target_os = "macos") => Some("⌘C/V/Z 就是对方的 Ctrl+C/V/Z".into()),
+                _ => None,
+            };
+            rows = rows.child(setting_row(format!("{} 键", key.name(here)), tip, choice, i == 0, theme));
+        }
+        let reset = Button::new("reset-keys")
+            .label("还原默认按键")
+            .small()
+            .disabled(keys == KeyMap::default())
+            .on_click(cx.listener(|this, _, _, cx| this.set_key_map(cx, |keys| *keys = KeyMap::default())));
+        rows = rows.child(setting_row(
+            "一一对应",
+            Some("改了一个键，原来占用它的键会自动换过来，不会有两个键变成同一个".into()),
+            reset,
+            false,
+            theme,
+        ));
+        v_flex().gap_2().child(section_with_hint("按键映射", hint, theme)).child(rows)
+    }
+
+    fn set_key_map(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut KeyMap)) {
+        self.state.update(cx, |s, cx| {
+            let mut keys = s.cfg.settings.keys();
+            change(&mut keys);
+            s.cfg.settings.set_keys(keys);
+            s.save();
+            cx.notify();
+        });
+    }
+
     fn about_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let dir = uulan_core::config::data_dir().map(|d| d.display().to_string()).unwrap_or_default();
         let keys = [
             ('F', "全屏 / 退出全屏"),
             ('G', "游戏模式（锁定鼠标，发送相对位移）"),
-            ('O', "打开菜单"),
+            ('O', "打开控制中心"),
+            ('D', "切换下一个屏幕"),
             ('T', "显示 / 隐藏全屏悬浮按钮"),
             ('S', "显示统计"),
             ('M', "最小化"),
@@ -2106,6 +2190,7 @@ impl Render for MainView {
         let page = self.state.read(cx).page;
         let content = match page {
             Page::Devices => self.devices_page(cx),
+            Page::Screen => self.screen_page(cx),
             Page::Host => self.host_page(cx),
             Page::Settings => self.settings_page(cx),
             Page::About => self.about_page(cx),
@@ -2155,6 +2240,7 @@ impl Render for MainView {
 fn page_name(p: Page) -> &'static str {
     match p {
         Page::Devices => "设备",
+        Page::Screen => "副屏",
         Page::Host => "本机",
         Page::Settings => "设置",
         Page::About => "关于",

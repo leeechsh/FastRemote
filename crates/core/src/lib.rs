@@ -19,6 +19,7 @@ pub mod files;
 pub mod headless;
 pub mod link;
 pub mod net;
+pub mod overlay;
 pub mod placement;
 pub mod proto;
 #[cfg(not(target_arch = "wasm32"))]
@@ -26,6 +27,7 @@ pub mod proxy;
 pub mod regions;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod remote;
+pub mod second_screen;
 pub mod session;
 pub mod session_ui;
 #[cfg(feature = "pictures")]

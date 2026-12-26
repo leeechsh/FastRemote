@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use uulan_core::second_screen::{Peer, Side};
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, ERROR_CALL_NOT_IMPLEMENTED, HANDLE, NO_ERROR, WAIT_OBJECT_0};
 use windows::Win32::Security::{
@@ -904,7 +905,7 @@ pub fn run_system_host() -> Result<()> {
             }
         }
     };
-    let peer: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let peer: Arc<Mutex<Option<Peer>>> = Arc::new(Mutex::new(None));
     {
         let peer = peer.clone();
         server.set_on_status(Box::new(move |p| *peer.lock().unwrap() = p));
@@ -983,6 +984,11 @@ pub fn run_system_host() -> Result<()> {
                 for line in s.lines() {
                     match line.split_whitespace().collect::<Vec<_>>()[..] {
                         ["disconnect"] => server.disconnect(),
+                        ["second-screen", side] => {
+                            if let Some(side) = side.parse().ok().and_then(Side::from_code) {
+                                server.move_second_screen(side);
+                            }
+                        }
                         ["pair", id, answer] => {
                             if let Ok(id) = id.parse() {
                                 uulan_core::remote::answer_pairing(id, answer == "yes");
@@ -1012,8 +1018,10 @@ pub fn run_system_host() -> Result<()> {
             signed.retain(|(.., at)| at.elapsed() < Duration::from_secs(30));
             signed.drain(..signed.len().saturating_sub(4));
             let answers: Vec<_> = signed.iter().map(|(m, a, _)| serde_json::json!({ "message": m, "answer": a })).collect();
+            let now = peer.lock().unwrap().clone();
             let st = serde_json::json!({
-                "peer": *peer.lock().unwrap(),
+                "peer": now.as_ref().map(|p| &p.text),
+                "second_screen": now.as_ref().and_then(|p| p.second_screen.as_ref()),
                 "signed": answers,
                 "enabled": effective(&cfg),
                 "pid": std::process::id(),
@@ -1039,8 +1047,11 @@ fn status_file(dir: &Path) -> Option<serde_json::Value> {
 }
 
 /// The app's side of it: the current viewer.
-pub fn read_status(dir: &Path) -> Option<Option<String>> {
-    status_file(dir).map(|v| v["peer"].as_str().map(str::to_string))
+pub fn read_status(dir: &Path) -> Option<Option<Peer>> {
+    status_file(dir).map(|mut v| {
+        let text = v["peer"].as_str()?.to_string();
+        Some(Peer { text, second_screen: serde_json::from_value(v["second_screen"].take()).ok().flatten() })
+    })
 }
 
 /// And the system host as one reached through FastPeer.
@@ -1101,6 +1112,11 @@ impl uulan_core::account::Signer for HostSigner {
         }
         Err("后台服务没有回应，请确认它在运行".into())
     }
+}
+
+/// The app asks the system host to move the second screen it serves.
+pub fn request_second_screen(dir: &Path, side: Side) {
+    send_command(dir, &format!("second-screen {}", side.code()));
 }
 
 /// The app asks the system host to end the current session.

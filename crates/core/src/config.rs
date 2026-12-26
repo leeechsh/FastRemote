@@ -1,6 +1,7 @@
 //! Persistent settings, quality presets and remembered devices.
 
 use crate::discovery::Found;
+use crate::keymap::KeyMap;
 use crate::net::Params;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -155,6 +156,32 @@ impl CodecPref {
     }
 }
 
+/// A screen edge (the fullscreen floating button's).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EdgeSide {
+    #[default]
+    Top,
+    Left,
+    Right,
+    Bottom,
+}
+
+impl EdgeSide {
+    /// The name in `ui_json` and the Mac viewer's events.
+    pub fn id(self) -> &'static str {
+        match self {
+            EdgeSide::Top => "top",
+            EdgeSide::Left => "left",
+            EdgeSide::Right => "right",
+            EdgeSide::Bottom => "bottom",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<EdgeSide> {
+        [EdgeSide::Top, EdgeSide::Left, EdgeSide::Right, EdgeSide::Bottom].into_iter().find(|s| s.id() == id)
+    }
+}
+
 pub const FPS_CHOICES: [u16; 5] = [30, 60, 90, 120, 144];
 
 /// This viewer composes region updates (client/src/win/regions.rs, ViewerRegions.swift).
@@ -178,14 +205,23 @@ pub struct Settings {
     pub audio: bool,
     pub clipboard: bool,
     pub cursor_in_video: bool,
+    /// What was a switch before `key_map`: kept in step with it, for older versions and the phones.
     pub swap_ctrl_cmd: bool,
+    /// 按键映射 (None: never changed, as `swap_ctrl_cmd` says). See [`Settings::keys`].
+    pub key_map: Option<KeyMap>,
     pub fullscreen: bool,
     pub vsync: bool,
     pub show_stats: bool,
-    /// Fullscreen: the edge tab / toolbar on the top edge.
+    /// Fullscreen: the floating button.
     pub show_toolbar: bool,
-    /// Fullscreen edge tab position along the top edge (0 = left, 1 = right).
+    /// The screen edge the floating button sits at.
+    pub edge_side: EdgeSide,
+    /// Where along that edge (0 = left / top, 1 = right / bottom).
     pub edge_pos: f32,
+    /// This device as a second screen: how big things are on it, and whether its own mouse,
+    /// keyboard and touches work the main computer too.
+    pub second_screen_text: crate::second_screen::TextSize,
+    pub second_screen_input: bool,
     /// Windows: where the session window was when it closed, per host, newest first.
     pub window_places: Vec<crate::placement::WindowPlace>,
 }
@@ -204,17 +240,31 @@ impl Default for Settings {
             clipboard: true,
             cursor_in_video: false,
             swap_ctrl_cmd: true,
+            key_map: None,
             fullscreen: false,
             vsync: false,
             show_stats: true,
             show_toolbar: true,
+            edge_side: EdgeSide::Top,
             edge_pos: 0.5,
+            second_screen_text: Default::default(),
+            second_screen_input: false,
             window_places: Vec::new(),
         }
     }
 }
 
 impl Settings {
+    /// The modifier keys as they reach a host with the other system.
+    pub fn keys(&self) -> KeyMap {
+        self.key_map.filter(KeyMap::is_one_to_one).unwrap_or(KeyMap::from_swap(self.swap_ctrl_cmd))
+    }
+
+    pub fn set_keys(&mut self, keys: KeyMap) {
+        self.swap_ctrl_cmd = keys == KeyMap::default();
+        self.key_map = Some(keys);
+    }
+
     /// What a session changed (from `before`, its settings when it started, to `after`) applied
     /// to these: with several sessions open, one that ends keeps what the others and the main
     /// window changed meanwhile. Window places are kept per host.
@@ -316,12 +366,13 @@ impl Settings {
             clipboard: self.clipboard,
             display_id,
             password: password.to_string(),
-            swap_ctrl_cmd: self.swap_ctrl_cmd,
+            keys: self.keys(),
             viewport: None,
             screen: None,
             regions: self.composes_regions(),
             sharp_pointer: false,
             resume_privacy: false,
+            second_screen: None,
         }
     }
 }
@@ -816,6 +867,7 @@ mod tests {
             via: "",
             mac_via: "",
             os: 0,
+            caps: 0,
             id: "id".into(),
         };
         let found = [found];
@@ -868,6 +920,29 @@ mod tests {
         assert!(check_password(&new_password()).is_ok());
     }
 
+    #[test]
+    fn key_map_follows_the_old_switch_until_changed() {
+        use crate::keymap::ModKey;
+        // A config saved before 按键映射.
+        let old = |swap: &str| serde_json::from_str::<Settings>(&format!(r#"{{"swap_ctrl_cmd":{swap}}}"#)).unwrap();
+        assert_eq!(old("true").keys(), KeyMap::default());
+        assert_eq!(old("false").keys(), KeyMap::DIRECT);
+        assert_eq!((old("true").edge_side, old("true").edge_pos), (EdgeSide::Top, 0.5));
+        let mut s = old("true");
+        let mut keys = s.keys();
+        keys.set(ModKey::Alt, ModKey::Win);
+        s.set_keys(keys);
+        // Saved, read again, and carried over from a session to the main window's settings.
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!((back.keys(), back.swap_ctrl_cmd), (keys, false));
+        let mut main = Settings { fps: 60, ..old("true") };
+        main.apply_changes(&old("true"), &s);
+        assert_eq!((main.keys(), main.fps), (keys, 60));
+        // Edited by hand into something two keys share: not used.
+        s.key_map = Some(KeyMap { alt: ModKey::Win, ..KeyMap::default() });
+        assert_eq!(s.keys(), KeyMap::DIRECT);
+    }
+
     fn found(addr: &str, name: &str, id: &str) -> Found {
         Found {
             addr: addr.parse().unwrap(),
@@ -878,6 +953,7 @@ mod tests {
             via: "",
             mac_via: "",
             os: crate::proto::OS_MAC,
+            caps: 0,
             id: id.into(),
         }
     }

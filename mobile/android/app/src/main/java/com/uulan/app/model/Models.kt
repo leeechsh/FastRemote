@@ -65,12 +65,23 @@ enum class Appearance(val id: String, val label: String) {
     }
 }
 
-enum class TouchMode(val id: String, val label: String) {
-    Trackpad("trackpad", "触控板模式"),
-    Direct("direct", "屏幕直触模式");
+enum class TouchMode(val id: String, val label: String, val note: String) {
+    Direct("direct", "屏幕触控", "点哪里就是哪里：轻点左键，长按右键，按住拖动，双指滑动滚动"),
+    Trackpad("trackpad", "鼠标指针", "屏幕当触控板：单指移动指针，轻点左键，双指轻点右键，长按后拖动，双指滑动滚动");
 
     companion object {
         fun fromId(id: String?): TouchMode = entries.firstOrNull { it.id == id } ?: Trackpad
+    }
+}
+
+/** 自动隐藏工具栏: when the session's quick rail folds into a small tab on the edge. */
+enum class ToolbarHiding(val id: String, val label: String) {
+    Never("never", "始终显示"),
+    InGameMode("in_game_mode", "游戏模式时隐藏"),
+    Always("always", "一直收起");
+
+    companion object {
+        fun fromId(id: String?): ToolbarHiding? = entries.firstOrNull { it.id == id }
     }
 }
 
@@ -159,6 +170,9 @@ data class StreamSettings(
     val showStats: Boolean = true,
     val showToolbar: Boolean = true,
     val edgePos: Float = 0.5f,
+    /** 当副屏时：字多大（SecondScreenLabels.textSizes 的 id），以及能不能在副屏上操作主电脑。 */
+    val secondScreenText: String = "normal",
+    val secondScreenInput: Boolean = false,
 ) {
     /** 画质名加上在这块屏幕上大约要的码率，如「超清（约 149 Mbit/s）」；不知道屏幕大小时只有名字。 */
     fun qualityLabel(q: Quality, nativeWidth: Int = 0, nativeHeight: Int = 0): String = when {
@@ -205,6 +219,8 @@ data class StreamSettings(
         put("show_stats", showStats)
         put("show_toolbar", showToolbar)
         put("edge_pos", edgePos.toDouble())
+        put("second_screen_text", secondScreenText)
+        put("second_screen_input", secondScreenInput)
     }
 
     fun toConnectParamsJson(
@@ -257,6 +273,8 @@ data class StreamSettings(
                 showStats = obj.optBoolean("show_stats", true),
                 showToolbar = obj.optBoolean("show_toolbar", true),
                 edgePos = obj.optDouble("edge_pos", 0.5).toFloat().coerceIn(0f, 1f),
+                secondScreenText = obj.optString("second_screen_text", "normal"),
+                secondScreenInput = obj.optBoolean("second_screen_input", false),
             )
         }
     }
@@ -391,6 +409,8 @@ data class DiscoveredHost(
     val via: String = "",
     val macVia: String = "",
     val displays: List<DisplayInfo> = emptyList(),
+    /** 能不能给它当副屏："yes"、"no"（还差虚拟显示器）、"old"（那边的 uulan 太旧）。 */
+    val secondScreen: String = "",
 ) {
     val osLabel: String get() = if (os == 1) "Windows" else "macOS"
 
@@ -416,6 +436,7 @@ data class DiscoveredHost(
                             via = obj.optString("via", ""),
                             macVia = obj.optString("mac_via", ""),
                             displays = DisplayInfo.listFromJson(obj.optJSONArray("displays")),
+                            secondScreen = obj.optString("second_screen", ""),
                         ),
                     )
                 }
