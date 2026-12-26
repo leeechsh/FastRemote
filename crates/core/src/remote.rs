@@ -325,6 +325,31 @@ pub fn account_info() -> Option<AccountInfo> {
     serde_json::from_value(login()?.get("account")?.clone()).ok()
 }
 
+/// Where the other computers of the account are kept, with the key that asked: those of another
+/// login are not shown.
+const MATES: &str = "remote-devices.json";
+
+/// The other computers of this computer's account, as the login site last told: shown without
+/// asking it each time, and when it cannot be reached.
+pub fn mates() -> Vec<account::Mate> {
+    let (Some(a), Ok(dir)) = (account_info(), dir()) else { return Vec::new() };
+    let v: Value = std::fs::read(dir.join(MATES)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    if v["key"].as_str() != Some(a.key.as_str()) {
+        return Vec::new();
+    }
+    serde_json::from_value(v["devices"].clone()).unwrap_or_default()
+}
+
+/// Asks the login site which other computers the account has, and keeps the answer.
+pub fn refresh_mates() -> Result<Vec<account::Mate>, String> {
+    let a = account_info().ok_or("没有用账号登录")?;
+    let me = account::Seed(seed()?);
+    let mine = [own_node(), book().node];
+    let list: Vec<account::Mate> = account::devices(&a.site, &me)?.into_iter().filter(|m| check_node(&m.node).is_ok() && !mine.contains(&m.node)).collect();
+    write_private(&dir()?.join(MATES), json!({ "key": a.key, "devices": list }).to_string().as_bytes())?;
+    Ok(list)
+}
+
 /// Whether the devices of this computer's account may control it unpaired. Signed in with an
 /// account, the gateway lets a FastRemote device find and call only those of the same account,
 /// so whoever reaches this one is one of them. A FastPeer configuration's network is anybody's.

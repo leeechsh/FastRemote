@@ -8,6 +8,7 @@
 //! The requests go out with the system's curl, as the update check's do.
 
 use ed25519_dalek::{Signer as _, SigningKey};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
@@ -49,7 +50,7 @@ impl Signer for Seed {
     }
 }
 
-const HEADINGS: [&str; 3] = ["FastP2P login v1\n", "FastP2P logout v1\n", "FastP2P vouch v1\n"];
+const HEADINGS: [&str; 4] = ["FastP2P login v1\n", "FastP2P logout v1\n", "FastP2P vouch v1\n", "FastP2P devices v1\n"];
 
 /// Nothing but what the login site takes: a key that signs for another program (the Windows
 /// system host's) is never made to sign a gateway login, or anything else.
@@ -66,6 +67,10 @@ pub fn token_message(site: &str, code: &str, key: &str, node: &str, name: &str) 
 
 pub fn logout_message(site: &str, key: &str, at: i64) -> String {
     format!("FastP2P logout v1\n{site}\n{key}\n{at}")
+}
+
+pub fn devices_message(site: &str, key: &str, at: i64) -> String {
+    format!("FastP2P devices v1\n{site}\n{key}\n{at}")
 }
 
 pub fn vouch_message(site: &str, key: &str, other: &str, node: &str, name: &str, at: i64) -> String {
@@ -291,6 +296,27 @@ pub fn sign_out(site_address: &str, signer: &dyn Signer) -> Result<(), String> {
         Ok(json!({ "key": key, "time": at, "signature": hex(&signer.sign(m.as_bytes())?) }))
     })
     .map(drop)
+}
+
+/// Another computer of the account, as the login site tells it: what it may be called by.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mate {
+    pub node: String,
+    /// Its name for people, if it gave one.
+    pub name: String,
+}
+
+/// The other computers of the signer's account and app (FastRemote's): the site leaves out the
+/// signer's own computer and the programs that answer beside one.
+pub fn devices(site_address: &str, signer: &dyn Signer) -> Result<Vec<Mate>, String> {
+    let site = site(site_address)?;
+    let key = hex(&signer.key()?);
+    let v = timed(&site, "/api/devices", |at| {
+        let m = devices_message(&site, &key, at);
+        Ok(json!({ "key": key, "time": at, "signature": hex(&signer.sign(m.as_bytes())?) }))
+    })?;
+    serde_json::from_value(v["devices"].clone()).map_err(|_| "登录网站的回答看不懂，请更新 FastRemote".to_string())
 }
 
 /// A signed request with the time in it: once more with the site's time if this clock is off.

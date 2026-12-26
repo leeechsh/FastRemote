@@ -3,6 +3,7 @@
 
 use super::*;
 use std::sync::mpsc::{channel, Sender};
+use std::time::Instant;
 use uulan_core::remote::{self, AccountInfo, Book, HostState, PairStep, Status};
 
 /// What the pages show, read once a second (state files, the engine, on Windows the service).
@@ -17,7 +18,12 @@ pub struct RemoteView {
     /// This process's login (a viewer logs in when it first connects).
     pub login: Status,
     pub host: HostState,
+    /// The other computers of the account, as the login site last told.
+    pub mates: Vec<uulan_core::account::Mate>,
 }
+
+/// How often the login site is asked again which computers the account has.
+const MATES_AGAIN: Duration = Duration::from_secs(180);
 
 /// Pairing with a computer to control; it is connected to right after.
 pub struct Pairing {
@@ -48,7 +54,30 @@ impl AppState {
             book: remote::book(),
             login: remote::status(),
             host: host.map(|h| h.remote_state()).unwrap_or_default(),
+            mates: remote::mates(),
         }
+    }
+
+    /// Asks the login site for the account's computers: at once after a sign-in, then now and then.
+    fn watch_mates(kick: Arc<AtomicBool>) {
+        let _ = std::thread::Builder::new().name("account-devices".into()).spawn(move || {
+            let mut asked: Option<(String, Instant)> = None;
+            loop {
+                let key = remote::account_info().map(|a| a.key);
+                let due = match (&key, &asked) {
+                    (None, _) => false,
+                    (Some(k), Some((was, at))) => k != was || at.elapsed() >= MATES_AGAIN,
+                    (Some(_), None) => true,
+                };
+                if let (true, Some(k)) = (due, key) {
+                    if remote::refresh_mates().is_ok() {
+                        kick.store(true, Relaxed);
+                    }
+                    asked = Some((k, Instant::now()));
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        });
     }
 
     pub(super) fn watch_remote(&mut self) {
@@ -57,6 +86,7 @@ impl AppState {
             return;
         }
         let (host, tx, kick) = (self.host(), self.tx.clone(), self.remote_kick.clone());
+        Self::watch_mates(kick.clone());
         let _ = std::thread::Builder::new().name("remote-state".into()).spawn(move || {
             let mut last = RemoteView::default();
             loop {

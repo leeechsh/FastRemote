@@ -151,6 +151,18 @@ impl MainView {
                 devices.push((node, h.name.clone(), Some(h.clone()), false));
             }
         }
+        // Then the account's other computers, as the login site tells: none of them needs adding.
+        let mine = [r.book.node.as_str(), r.host.node.as_str()];
+        for m in r.mates.iter().filter(|m| !mine.contains(&m.node.as_str())) {
+            match devices.iter_mut().find(|(n, ..)| *n == m.node) {
+                Some((_, name, ..)) if name.is_empty() => *name = m.name.clone(),
+                Some(_) => {}
+                None => {
+                    let saved = s.cfg.host(&format!("{SCHEME}{}", m.node), DEFAULT_PORT).cloned();
+                    devices.push((m.node.clone(), m.name.clone(), saved, false));
+                }
+            }
+        }
         let sessions: Vec<(String, bool)> = s.running.iter().map(|x| (x.addr.clone(), x.connected())).collect();
         let add = Button::new("add-device").icon(IconName::Plus).label("添加设备").ghost().small().on_click(cx.listener(|this, _, window, cx| {
             this.adding_node = !this.adding_node;
@@ -202,7 +214,7 @@ impl MainView {
                     .text_sm()
                     .text_color(theme.muted_foreground)
                     .child(if account {
-                        "还没有添加设备。在另一台电脑上用同一账号登录 FastRemote，在它的「本机」页打开「允许同一账号的设备从外面控制」，再点上面的「添加设备」，输入它的设备名。不用配对"
+                        "账号里还没有别的电脑。在另一台电脑上用同一账号登录 FastRemote，它就会出现在这里。要从这里控制它，在它的「本机」页打开「允许同一账号的设备从外面控制」，不用配对"
                     } else {
                         "还没有配对的设备。在另一台电脑上打开 FastRemote，在它的「本机」页打开「允许配对过的设备从外面控制」，再点上面的「添加设备」，输入它的设备名。"
                     })

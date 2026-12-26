@@ -71,6 +71,10 @@ fn main() {
             }
             host(&dir)
         }
+        "devices" => match remote::refresh_mates() {
+            Ok(list) => println!("DEVICES {}", serde_json::to_string(&list).unwrap()),
+            Err(e) => println!("NO DEVICES {e}"),
+        },
         "pair" => pair(arg(2)),
         "view" => view(&format!("fastpeer:{}", arg(2)), &dir, number(3, 60), number(4, 80_000) as u32),
         "lan" => view(arg(2), &dir, number(3, 60), number(4, 80_000) as u32),

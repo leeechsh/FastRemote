@@ -202,7 +202,7 @@ fn main() {
             ..Default::default()
         };
         let book = Book { node: "DESKTOP-PC-1a2b".into(), allow: true, pair_only: false, hosts: vec![device("a", "Office-PC-3c4d", "")], viewers: Vec::new() };
-        let view = uulan_ui::RemoteView { available: true, gateway: Some("vpn.example.com".into()), book, login: Status::default(), host, account: None };
+        let view = uulan_ui::RemoteView { mates: Vec::new(), available: true, gateway: Some("vpn.example.com".into()), book, login: Status::default(), host, account: None };
         // The login: 0 a FastPeer configuration, 1 none, 2 signing in, 3 an account.
         let states: [(Page, &str, bool, Option<PairStep>, u8); 13] = [
             (Page::Devices, "home-account", false, None, 3),
@@ -267,10 +267,15 @@ fn main() {
                         s.show_pairing("Office-PC-3c4d", step);
                     }
                     // 我的设备: two paired, one of them connected to before (its name and system
-                    // saved), and one connected to by name that is no longer paired.
+                    // saved), one connected to by name that is no longer paired, and one the
+                    // account has that this computer never met.
                     s.cfg.hosts.retain(|h| uulan_core::config::node_of(&h.addr).is_none());
                     if name == "home-account" {
                         s.remote.book.hosts = vec![device("a", "Office-PC-3c4d", "办公室的电脑"), device("c", "LABWIN-0d6e75", "")];
+                        // The account's other computers, as the site tells: one also paired, one new.
+                        s.remote.mates = [("LABWIN-0d6e75", "LabWin"), ("Studio-Mac-5e6f", "工作室的 Mac")]
+                            .map(|(node, name)| uulan_core::account::Mate { node: node.into(), name: name.into() })
+                            .to_vec();
                         for (node, name) in [("LABWIN-0d6e75", "LabWin"), ("MacBook-Air-77f0", "")] {
                             s.cfg.hosts.push(SavedHost {
                                 addr: format!("fastpeer:{node}"),
@@ -282,6 +287,7 @@ fn main() {
                         }
                     } else if name == "home-empty" {
                         s.remote.book.hosts.clear();
+                        s.remote.mates.clear();
                     }
                     cx.notify();
                 })
