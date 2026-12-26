@@ -340,12 +340,18 @@ pub fn mates() -> Vec<account::Mate> {
     serde_json::from_value(v["devices"].clone()).unwrap_or_default()
 }
 
-/// Asks the login site which other computers the account has, and keeps the answer.
-pub fn refresh_mates() -> Result<Vec<account::Mate>, String> {
+/// Asks the login site which other computers the account has, and keeps the answer. `host`: the
+/// system host, if it signed in (Windows): only the key that signed in is known to the site.
+pub fn refresh_mates(host: Option<&(dyn Signer + Send)>) -> Result<Vec<account::Mate>, String> {
     let a = account_info().ok_or("没有用账号登录")?;
     let me = account::Seed(seed()?);
+    let signer: &dyn Signer = match host {
+        Some(h) if h.key().is_ok_and(|k| hex(&k) == a.key) => h,
+        _ if account::Signer::key(&me).is_ok_and(|k| hex(&k) == a.key) => &me,
+        _ => return Err("登录时用的是后台服务的密钥，现在联系不上后台服务".into()),
+    };
     let mine = [own_node(), book().node];
-    let list: Vec<account::Mate> = account::devices(&a.site, &me)?.into_iter().filter(|m| check_node(&m.node).is_ok() && !mine.contains(&m.node)).collect();
+    let list: Vec<account::Mate> = account::devices(&a.site, signer)?.into_iter().filter(|m| check_node(&m.node).is_ok() && !mine.contains(&m.node)).collect();
     write_private(&dir()?.join(MATES), json!({ "key": a.key, "devices": list }).to_string().as_bytes())?;
     Ok(list)
 }

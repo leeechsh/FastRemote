@@ -71,7 +71,7 @@ fn main() {
             }
             host(&dir)
         }
-        "devices" => match remote::refresh_mates() {
+        "devices" => match remote::refresh_mates(args.get(2).map(|h| host_key(h.as_ref())).as_ref().map(|h| h as _)) {
             Ok(list) => println!("DEVICES {}", serde_json::to_string(&list).unwrap()),
             Err(e) => println!("NO DEVICES {e}"),
         },

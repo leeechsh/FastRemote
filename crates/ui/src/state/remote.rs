@@ -59,9 +59,9 @@ impl AppState {
     }
 
     /// Asks the login site for the account's computers: at once after a sign-in, then now and then.
-    fn watch_mates(kick: Arc<AtomicBool>) {
+    fn watch_mates(host: Option<Arc<dyn HostBackend>>, kick: Arc<AtomicBool>) {
         let _ = std::thread::Builder::new().name("account-devices".into()).spawn(move || {
-            let mut asked: Option<(String, Instant)> = None;
+            let (mut asked, mut failed): (Option<(String, Instant)>, Option<String>) = (None, None);
             loop {
                 let key = remote::account_info().map(|a| a.key);
                 let due = match (&key, &asked) {
@@ -70,8 +70,17 @@ impl AppState {
                     (Some(_), None) => true,
                 };
                 if let (true, Some(k)) = (due, key) {
-                    if remote::refresh_mates().is_ok() {
-                        kick.store(true, Relaxed);
+                    let signer = host.as_ref().and_then(|h| h.host_signer());
+                    match remote::refresh_mates(signer.as_deref()) {
+                        Ok(_) => {
+                            failed = None;
+                            kick.store(true, Relaxed);
+                        }
+                        Err(e) if failed.as_ref() != Some(&e) => {
+                            eprintln!("remote: the account's devices: {e}");
+                            failed = Some(e);
+                        }
+                        Err(_) => {}
                     }
                     asked = Some((k, Instant::now()));
                 }
@@ -86,7 +95,7 @@ impl AppState {
             return;
         }
         let (host, tx, kick) = (self.host(), self.tx.clone(), self.remote_kick.clone());
-        Self::watch_mates(kick.clone());
+        Self::watch_mates(host.clone(), kick.clone());
         let _ = std::thread::Builder::new().name("remote-state".into()).spawn(move || {
             let mut last = RemoteView::default();
             loop {
