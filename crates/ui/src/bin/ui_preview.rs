@@ -204,7 +204,11 @@ fn main() {
         let book = Book { node: "DESKTOP-PC-1a2b".into(), allow: true, hosts: vec![device("a", "Office-PC-3c4d", "")], viewers: Vec::new() };
         let view = uulan_ui::RemoteView { available: true, gateway: Some("vpn.example.com".into()), book, login: Status::default(), host, account: None };
         // The login: 0 a FastPeer configuration, 1 none, 2 signing in, 3 an account.
-        let states: [(Page, &str, bool, Option<PairStep>, u8); 9] = [
+        let states: [(Page, &str, bool, Option<PairStep>, u8); 13] = [
+            (Page::Devices, "home-account", false, None, 3),
+            (Page::Devices, "home-empty", false, None, 3),
+            (Page::Devices, "home-signed-out", false, None, 1),
+            (Page::Devices, "home-signing-in", false, None, 2),
             (Page::Host, "request", true, None, 3),
             (Page::Host, "host-remote", false, None, 3),
             (Page::Settings, "settings-remote", false, None, 0),
@@ -262,6 +266,23 @@ fn main() {
                     if let Some(step) = step {
                         s.show_pairing("Office-PC-3c4d", step);
                     }
+                    // 我的设备: two paired, one of them connected to before (its name and system
+                    // saved), and one connected to by name that is no longer paired.
+                    s.cfg.hosts.retain(|h| uulan_core::config::node_of(&h.addr).is_none());
+                    if name == "home-account" {
+                        s.remote.book.hosts = vec![device("a", "Office-PC-3c4d", "办公室的电脑"), device("c", "LABWIN-0d6e75", "")];
+                        for (node, name) in [("LABWIN-0d6e75", "LabWin"), ("MacBook-Air-77f0", "")] {
+                            s.cfg.hosts.push(SavedHost {
+                                addr: format!("fastpeer:{node}"),
+                                port: 47800,
+                                name: name.into(),
+                                os: Some(if name.is_empty() { OS_MAC } else { OS_WINDOWS }),
+                                ..Default::default()
+                            });
+                        }
+                    } else if name == "home-empty" {
+                        s.remote.book.hosts.clear();
+                    }
                     cx.notify();
                 })
             });
@@ -272,7 +293,12 @@ fn main() {
             println!("{path}");
         }
         cx.update_window(tall, |_, window, _| window.remove_window()).unwrap();
-        cx.update(|cx| state.update(cx, |s, _| (s.remote, s.pairing) = Default::default()));
+        cx.update(|cx| {
+            state.update(cx, |s, _| {
+                (s.remote, s.pairing) = Default::default();
+                s.cfg.hosts.retain(|h| uulan_core::config::node_of(&h.addr).is_none());
+            })
+        });
     }
 
     // 检查更新 found a newer version: the banner on top of 设备, the dot on 关于 and its row.

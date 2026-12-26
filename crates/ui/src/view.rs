@@ -90,6 +90,9 @@ pub struct MainView {
     pair_code: Entity<InputState>,
     node_name: Entity<InputState>,
     editing_node: bool,
+    /// 我的设备: the name typed under 添加设备, while that is open.
+    add_node: Entity<InputState>,
+    adding_node: bool,
     node_error: Option<&'static str>,
     /// Why the folder just picked for received files can't be used.
     save_dir_error: Option<String>,
@@ -160,6 +163,7 @@ impl MainView {
         let host_pw = cx.new(|cx| InputState::new(window, cx).placeholder("4 到 32 个字符"));
         let pair_code = cx.new(|cx| InputState::new(window, cx).placeholder("6 位数字"));
         let node_name = cx.new(|cx| InputState::new(window, cx).placeholder("8 到 31 个字母、数字、- 或 _"));
+        let add_node = cx.new(|cx| InputState::new(window, cx).placeholder("设备名，例如 Office-PC-1a2b3c"));
         let resolution = cx.new(|cx| SelectState::new(res_choices(), Some(IndexPath::new(res_ix)), window, cx));
         let codec_items: Choices = CodecPref::ALL.iter().map(|c| codec_label(*c, hevc).into()).collect();
         let codec = cx.new(|cx| SelectState::new(codec_items, Some(IndexPath::new(codec_ix)), window, cx));
@@ -205,6 +209,11 @@ impl MainView {
         subs.push(cx.subscribe_in(&pair_code, window, |this, _, ev: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = ev {
                 this.type_code(window, cx);
+            }
+        }));
+        subs.push(cx.subscribe_in(&add_node, window, |this, _, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = ev {
+                this.add_device(window, cx);
             }
         }));
         subs.push(cx.subscribe_in(&node_name, window, |this, _, ev: &InputEvent, _, cx| {
@@ -277,6 +286,8 @@ impl MainView {
             pair_code,
             node_name,
             editing_node: false,
+            add_node,
+            adding_node: false,
             node_error: None,
             save_dir_error: None,
             seen_hevc: hevc,
@@ -627,6 +638,8 @@ impl MainView {
     fn devices_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let target = self.target(cx);
+        // Those reached through FastPeer come first: they are in the list above, not here.
+        let mine = self.my_devices_block(target.as_ref(), cx);
         let s = self.state.read(cx);
         let scanning = s.scanning;
         // (address, port) → connected, of each running session.
@@ -637,12 +650,16 @@ impl MainView {
         // under any address, and those with a session on an address that isn't in it.
         let online: Vec<usize> = s.found.iter().filter_map(|f| s.cfg.saved_for(f, &s.found)).collect();
         let mut recent = unlisted_sessions(&s.running, |a, p| s.found_for(a, p).is_some() || s.cfg.host(a, p).is_some());
+        if mine.is_some() {
+            recent.retain(|h| node_of(&h.addr).is_none());
+        }
         recent.extend(
             s.cfg
                 .hosts
                 .iter()
                 .enumerate()
                 .filter(|(i, h)| (!online.contains(i) || session_at(&h.addr, h.port).is_some()) && s.found_for(&h.addr, h.port).is_none())
+                .filter(|(_, h)| mine.is_none() || node_of(&h.addr).is_none())
                 .map(|(_, h)| h.clone()),
         );
 
@@ -706,24 +723,28 @@ impl MainView {
             }
             g
         });
-        let header = page_header(
-            "局域网设备",
-            "同一局域网里打开了 FastRemote、允许被控的电脑会出现在这里",
-            Some(
-                Button::new("refresh")
-                    .icon(IconName::RefreshCw)
-                    .label(if scanning { "正在搜索" } else { "刷新" })
-                    .ghost()
-                    .small()
-                    .loading(scanning)
-                    .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, _| s.refresh())))
-                    .into_any_element(),
-            ),
-            &theme,
-        );
+        let refresh = Button::new("refresh")
+            .icon(IconName::RefreshCw)
+            .label(if scanning { "正在搜索" } else { "刷新" })
+            .ghost()
+            .small()
+            .loading(scanning)
+            .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, _| s.refresh())))
+            .into_any_element();
+        let lan_hint = "同一局域网里打开了 FastRemote、允许被控的电脑会出现在这里";
+        let lan: AnyElement = match mine {
+            // Second to the account's: a section, its button beside it.
+            Some(_) => v_flex()
+                .gap_2()
+                .child(h_flex().justify_between().items_center().child(section_with_hint("局域网设备", lan_hint, &theme)).child(refresh))
+                .child(list)
+                .into_any_element(),
+            None => v_flex().gap_3().child(page_header("局域网设备", lan_hint, Some(refresh), &theme)).child(list).into_any_element(),
+        };
         v_flex()
             .gap_5()
-            .child(v_flex().gap_3().child(header).child(list))
+            .children(mine)
+            .child(lan)
             .when_some(recent_list, |d, g| d.child(v_flex().gap_2().child(section("最近连接", &theme)).child(g)))
             .child(v_flex().gap_2().child(section("连接", &theme)).child(self.connect_form(cx)))
             .into_any_element()

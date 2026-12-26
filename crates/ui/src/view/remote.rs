@@ -2,6 +2,7 @@
 //! shows on top of every page.
 
 use super::*;
+use uulan_core::proto::DEFAULT_PORT;
 use uulan_core::remote::{PairStep, Paired, Status, SCHEME};
 
 const CODE_TRIES: u8 = 3;
@@ -119,6 +120,147 @@ impl MainView {
             PairStep::Waiting => card.child(note("配对码一致。请在那台电脑上点「允许」。", &theme)).child(h_flex().child(cancel)),
         };
         Some(card.into_any_element())
+    }
+
+    /// 我的设备 on the 设备 page: the computers reached through FastPeer (paired, or connected to
+    /// by name), first, since they can be reached from anywhere. None in a build without the engine.
+    pub(super) fn my_devices_block(&mut self, target: Option<&(String, u16)>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        let s = self.state.read(cx);
+        if !s.remote.available {
+            return None;
+        }
+        let r = s.remote.clone();
+        let signing = s.signing_in.is_some();
+        let note_text = s.remote_note.clone();
+        // Paired ones, then those connected to by name and not paired (now or any more).
+        // (node, name for people, what is saved for it, paired)
+        let mut devices: Vec<(String, String, Option<SavedHost>, bool)> = r
+            .book
+            .hosts
+            .iter()
+            .map(|p| {
+                let saved = s.cfg.host(&format!("{SCHEME}{}", p.node), DEFAULT_PORT).cloned();
+                let name = Some(p.name.clone()).filter(|n| !n.is_empty()).or_else(|| saved.as_ref().map(|h| h.name.clone())).unwrap_or_default();
+                (p.node.clone(), name, saved, true)
+            })
+            .collect();
+        for h in s.cfg.hosts.iter().filter(|h| node_of(&h.addr).is_some()) {
+            let node = node_of(&h.addr).unwrap_or_default().to_string();
+            if !devices.iter().any(|(n, ..)| *n == node) {
+                devices.push((node, h.name.clone(), Some(h.clone()), false));
+            }
+        }
+        let sessions: Vec<(String, bool)> = s.running.iter().map(|x| (x.addr.clone(), x.connected())).collect();
+        let add = Button::new("add-device").icon(IconName::Plus).label("添加设备").ghost().small().on_click(cx.listener(|this, _, window, cx| {
+            this.adding_node = !this.adding_node;
+            if this.adding_node {
+                this.add_node.update(cx, |i, cx| i.set_value("", window, cx));
+                let f = this.add_node.read(cx).focus_handle(cx);
+                f.focus(window, cx);
+            }
+            cx.notify();
+        }));
+        let signed_in = r.gateway.is_some();
+        let header = page_header("我的设备", "同一账号里配对过的电脑，不在同一局域网也能连", signed_in.then(|| add.into_any_element()), &theme);
+
+        let mut list = list_group(&theme);
+        if !signed_in {
+            let sign_in = Button::new("home-sign-in").primary().small().label("使用 Microsoft 登录").on_click(cx.listener(|this, _, _, cx| {
+                this.state.update(cx, |s, cx| s.remote_sign_in(uulan_core::account::DEFAULT_PROVIDER, cx))
+            }));
+            let cancel = Button::new("home-sign-in-cancel")
+                .outline()
+                .small()
+                .label("取消")
+                .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.cancel_sign_in(cx))));
+            let text = match (signing, note_text) {
+                (true, Some(n)) => n,
+                _ => "登录后，同一账号下的电脑可以互相远程控制，不用在同一局域网，也不用记 IP。".into(),
+            };
+            list = list.child(
+                h_flex()
+                    .px_3()
+                    .py_3()
+                    .gap_4()
+                    .justify_between()
+                    .child(div().flex_1().min_w(px(0.)).text_sm().text_color(theme.muted_foreground).child(text))
+                    .child(if signing { cancel.into_any_element() } else { sign_in.into_any_element() }),
+            );
+        } else if devices.is_empty() && !self.adding_node {
+            list = list.child(
+                v_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_1()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("还没有配对的设备。在另一台电脑上用同一账号登录 FastRemote，在它的「本机」页打开「允许配对过的设备从外面控制」，再点上面的「添加设备」，输入它的设备名。")
+                    .child(format!("本机的设备名：{}", r.book.node)),
+            );
+        }
+        // Signed out, none of them can be reached: only the way back in.
+        if !signed_in {
+            devices.clear();
+        }
+        for (i, (node, name, saved, paired)) in devices.iter().enumerate() {
+            let addr = format!("{SCHEME}{node}");
+            let selected = target.is_some_and(|(a, _)| *a == addr);
+            let session = sessions.iter().find(|(a, _)| *a == addr).map(|(_, c)| *c);
+            let named = !name.is_empty() && name != node;
+            let title = if named { name.clone() } else { node.clone() };
+            let mut sub = if named { node.clone() } else { "经 FastPeer 网关连接".into() };
+            match session {
+                Some(true) => sub += "  ·  正在控制",
+                Some(false) => sub += "  ·  正在连接…",
+                None if !paired => sub += "  ·  下次连接时要重新配对",
+                None => {}
+            }
+            let os = os_name(saved.as_ref().and_then(|h| h.os));
+            let row = list_row(("mine", i), selected, &theme)
+                .child(dot(match session {
+                    Some(true) => theme.success,
+                    Some(false) => theme.ring,
+                    None => theme.primary.opacity(0.6),
+                }))
+                .child(card_text(title, sub, os, true, &theme))
+                .children(session.map(|c| self.disconnect_button(("mine-stop", i), &addr, DEFAULT_PORT, c, cx)));
+            let saved = saved.clone();
+            list = list.child(row.on_click(cx.listener(move |this, _, window, cx| this.pick(&addr, DEFAULT_PORT, saved.clone(), window, cx))));
+        }
+        if signed_in && self.adding_node {
+            list = list.child(
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .child(Input::new(&self.add_node).w(px(260.)))
+                    .child(Button::new("add-device-ok").primary().small().label("添加").on_click(cx.listener(|this, _, window, cx| this.add_device(window, cx))))
+                    .child(Button::new("add-device-cancel").ghost().small().label("取消").on_click(cx.listener(|this, _, _, cx| {
+                        this.adding_node = false;
+                        cx.notify();
+                    })))
+                    .child(div().text_sm().text_color(theme.muted_foreground).child("那台电脑「设置 › 远程连接」里的设备名")),
+            );
+        }
+        Some(v_flex().gap_3().child(header).child(list).into_any_element())
+    }
+
+    /// The name typed under 添加设备: into the connect form, where its password goes next.
+    pub(super) fn add_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.add_node.read(cx).value().trim().to_string();
+        let node = typed.strip_prefix(SCHEME).unwrap_or(&typed).to_string();
+        if let Err(why) = uulan_core::remote::check_node(&node) {
+            self.state.update(cx, |s, _| s.set_message(true, why));
+            return;
+        }
+        self.adding_node = false;
+        let addr = format!("{SCHEME}{node}");
+        let saved = self.state.read(cx).cfg.host(&addr, DEFAULT_PORT).cloned();
+        self.pick(&addr, DEFAULT_PORT, saved, window, cx);
+        let f = self.password.read(cx).focus_handle(cx);
+        f.focus(window, cx);
+        self.state.update(cx, |s, _| s.set_message(false, format!("输入「{node}」的密码后点「连接」。第一次连接要先配对")));
     }
 
     /// The paired devices in `list`, each with a button that removes it.
