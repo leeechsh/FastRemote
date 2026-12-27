@@ -180,6 +180,44 @@ impl std::fmt::Display for SecureDesktop {
 
 impl std::error::Error for SecureDesktop {}
 
+/// Desktop Duplication refused the system service, which may capture every desktop: Windows is
+/// still bringing the desktop back (monitors that were off for hours, a desktop being switched).
+#[derive(Debug)]
+pub struct NotReady;
+
+impl std::fmt::Display for NotReady {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("the desktop can't be captured yet")
+    }
+}
+
+impl std::error::Error for NotReady {}
+
+/// Opens the first capture of a session: tried again for `limit` while the desktop is not ready.
+/// Every other error is final, and so is this one once the session is `stopped`.
+pub fn when_ready<T>(limit: Duration, stopped: impl Fn() -> bool, mut open: impl FnMut() -> Result<T>) -> Result<T> {
+    let from = Instant::now();
+    let mut told = false;
+    loop {
+        let e = match open() {
+            Ok(x) => {
+                if told {
+                    super::log(format!("capture ready after {} ms", from.elapsed().as_millis()));
+                }
+                return Ok(x);
+            }
+            Err(e) => e,
+        };
+        if !e.is::<NotReady>() || stopped() || from.elapsed() >= limit {
+            return Err(e);
+        }
+        if !std::mem::replace(&mut told, true) {
+            super::log(format!("waiting for the desktop ({e:#})"));
+        }
+        std::thread::sleep(retry_after(from));
+    }
+}
+
 /// How long until a capture that isn't there `since` then is tried again: often while the monitors
 /// are changing, four times a second through a lock screen or a game in exclusive fullscreen.
 pub fn retry_after(since: Instant) -> Duration {
@@ -318,10 +356,12 @@ impl Capture {
             Err(_) => self.output.DuplicateOutput(&self.device),
         }
         .map_err(|e| {
-            if e.code() == E_ACCESSDENIED && !super::system_mode() {
-                anyhow::Error::new(SecureDesktop)
-            } else {
+            if e.code() != E_ACCESSDENIED {
                 super::reason::duplication(e)
+            } else if super::system_mode() {
+                super::reason::duplication(e).context(NotReady)
+            } else {
+                anyhow::Error::new(SecureDesktop)
             }
         })?;
         let desc = dup.GetDesc();
@@ -933,5 +973,52 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    fn not_ready() -> anyhow::Error {
+        // As `Capture::new` hands it on.
+        super::super::reason::duplication(E_ACCESSDENIED.into()).context(NotReady).context("Desktop Duplication")
+    }
+
+    #[test]
+    fn the_first_capture_waits_for_the_desktop() {
+        let mut n = 0;
+        let r = when_ready(
+            Duration::from_secs(5),
+            || false,
+            || {
+                n += 1;
+                if n < 3 {
+                    Err(not_ready())
+                } else {
+                    Ok(n)
+                }
+            },
+        );
+        assert_eq!(r.unwrap(), 3);
+    }
+
+    #[test]
+    fn it_gives_up_in_time_and_says_why() {
+        let t = Instant::now();
+        let e = when_ready::<()>(Duration::from_millis(150), || false, || Err(not_ready())).unwrap_err();
+        assert!(t.elapsed() >= Duration::from_millis(150) && t.elapsed() < Duration::from_secs(2));
+        assert!(super::super::reason::for_viewer(&e, "开始推流时").contains("0x80070005"));
+    }
+
+    #[test]
+    fn nothing_else_is_tried_again() {
+        for (stopped, secure) in [(false, true), (true, false)] {
+            let mut n = 0;
+            let e = when_ready::<()>(
+                Duration::from_secs(5),
+                || stopped,
+                || {
+                    n += 1;
+                    Err(if secure { anyhow::Error::new(SecureDesktop) } else { not_ready() })
+                },
+            );
+            assert!(e.is_err() && n == 1);
+        }
     }
 }

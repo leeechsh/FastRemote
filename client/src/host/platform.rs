@@ -983,9 +983,10 @@ fn video_main(ctl: Arc<VideoCtl>, display: Display, spec: VideoSpec, frames: Fra
     let next_id = Arc::new(AtomicU32::new(1));
     let out: Output = Arc::new(move |e: Encoded| frames.send_frame(e.data, e.key, e.capture_us, now_us(), e.id));
     let setup = Setup { ctl: &ctl, spec: &spec, next_id: next_id.clone(), out };
-    let (cap, enc, base, cur, ms) = match setup.open(&display, spec.viewport, None) {
+    let (cap, enc, base, cur, ms) = match capture::when_ready(FIRST_CAPTURE, || ctl.stopped(), || setup.open(&display, spec.viewport, None)) {
         Ok(x) => x,
         Err(e) => {
+            let e = if ctl.stopped() { reason::err(reason::REPLACED_WHILE_STARTING) } else { e };
             let _ = init.send(Err(e));
             return;
         }
@@ -1091,6 +1092,9 @@ fn video_main(ctl: Arc<VideoCtl>, display: Display, spec: VideoSpec, frames: Fra
 
 /// How long a monitor may take to give a picture before the session ends with the reason.
 const REOPEN: Duration = Duration::from_secs(60);
+
+/// How long a session waits for its first capture: the viewer gives up on the answer after 15 s.
+const FIRST_CAPTURE: Duration = Duration::from_secs(5);
 
 /// How long a new capture may take to give a picture before a GDI snapshot is sent instead: it gives
 /// one within 25 ms on a still desktop.
