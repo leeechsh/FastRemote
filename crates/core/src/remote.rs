@@ -6,7 +6,8 @@
 //! The address of a computer reached this way is `fastpeer:NODE`, wherever an IP address could be.
 //!
 //! The login is either an account's (`sign_in`: the login site gives this device's key a token) or
-//! a FastPeer configuration someone picked (`import_login`), for a gateway of their own.
+//! a FastPeer configuration someone picked (`import_login`), for a gateway of their own: the
+//! built-in gateway takes accounts only.
 
 use crate::account::{self, Grant, Signer};
 use crate::engine::{self, Engine, Key, Priority, Session, ON_OPEN, ON_PENDING};
@@ -273,6 +274,9 @@ fn take_login(from: &Path, dir: &Path, beside: bool) -> Result<(), String> {
     if let Some(a) = v["account"].as_object().filter(|a| beside && a.values().all(Value::is_string)) {
         login["account"] = Value::Object(a.clone());
     }
+    if token_only(&login) {
+        return Err(TOKEN_ONLY_TEXT.into());
+    }
     if let Some(ca) = v["CACertFile"].as_str().filter(|s| !s.is_empty()) {
         if beside && ca != "remote-ca.pem" {
             return Err("登录配置里的 CA 证书不在它旁边，请重新导入登录配置".into());
@@ -481,8 +485,27 @@ pub fn sign_for_app(message: &[u8]) -> Result<[u8; 64], String> {
     account::Seed(seed()?).sign(message)
 }
 
+/// The login in use. One with a copied token at the built-in gateway, kept from an earlier version, is none.
 fn login() -> Option<Value> {
+    saved_login().filter(|l| !token_only(l))
+}
+
+fn saved_login() -> Option<Value> {
     read_login(&dir().ok()?.join("remote-login.json"))
+}
+
+const TOKEN_ONLY_TEXT: &str = "这是 FastPeer 内置网关的登录配置，不能再用它登录：请使用 Microsoft 账号登录。登录配置只用于自建网关";
+
+/// A login at the built-in gateway without an account: only gateways of one's own take a token
+/// that somebody copied.
+fn token_only(login: &Value) -> bool {
+    let host = login["network"]["ServerHost"].as_str().unwrap_or_default().trim().trim_end_matches('.');
+    host.eq_ignore_ascii_case(account::DEFAULT_GATEWAY.0) && !login["account"].is_object()
+}
+
+/// This computer has such a login from an earlier version, which is not used any more.
+pub fn token_login_ended() -> bool {
+    saved_login().is_some_and(|l| token_only(&l))
 }
 
 fn read_login(path: &Path) -> Option<Value> {
@@ -590,7 +613,7 @@ pub fn own_node() -> String {
 pub fn engine() -> Result<Arc<Engine>, String> {
     engine::available()?;
     let Some(mut config) = login() else {
-        return Err("还没有登录 FastPeer 网关：先在「设置」的「远程连接」里选择登录配置".into());
+        return Err("还没有登录：先在「设置」的「远程连接」里用 Microsoft 账号登录".into());
     };
     let node = own_node();
     config["network"]["Node"] = node.as_str().into();
@@ -1167,6 +1190,40 @@ mod tests {
         }
         std::fs::write(&file, "{}").unwrap();
         assert!(take_login(&file, &to, false).is_err());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn the_built_in_gateway_takes_no_copied_token() {
+        let d = std::env::temp_dir().join(format!("fr-token-{}", std::process::id()));
+        let (from, to) = (d.join("from"), d.join("to"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        let file = from.join("client.json");
+        let account = json!({ "site": "https://s.test", "provider": "microsoft", "label": "Ada", "node": "Office-PC-1", "key": "ab" });
+        let take = |host: &str, account: Option<&Value>, beside| {
+            let mut v = json!({ "network": { "ServerHost": host, "Token": "t" } });
+            if let Some(a) = account {
+                v["account"] = a.clone();
+            }
+            std::fs::write(&file, v.to_string()).unwrap();
+            take_login(&file, &to, beside)
+        };
+        let built_in = account::DEFAULT_GATEWAY.0;
+        take("gw.test", None, false).unwrap();
+        let before = std::fs::read(to.join("remote-login.json")).unwrap();
+        for host in [built_in.to_string(), built_in.to_uppercase(), format!(" {built_in}. ")] {
+            for beside in [false, true] {
+                assert_eq!(take(&host, None, beside).unwrap_err(), TOKEN_ONLY_TEXT, "{host}");
+            }
+            // FastPeer's own configuration, signed in with an account: its token is for another key.
+            assert_eq!(take(&host, Some(&account), false).unwrap_err(), TOKEN_ONLY_TEXT);
+        }
+        // Turned away, it leaves the login there was.
+        assert_eq!(std::fs::read(to.join("remote-login.json")).unwrap(), before);
+        // The system host still takes the account's login from the app beside it.
+        take(built_in, Some(&account), true).unwrap();
+        assert!(!token_only(&read_login(&to.join("remote-login.json")).unwrap()));
         let _ = std::fs::remove_dir_all(d);
     }
 

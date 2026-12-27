@@ -8,11 +8,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
         ["login", file] | ["login", file, _] => {
-            if let Some(name) = args.get(2) {
-                let name = remote::check_node(name)?.to_string();
+            let name = args.get(2).map(|n| remote::check_node(n).map(str::to_string)).transpose()?;
+            remote::import_login(file.as_ref())?;
+            if let Some(name) = name {
                 remote::update_book(|b| b.node = name)?;
             }
-            remote::import_login(file.as_ref())?;
             remote::engine()?.online(Duration::from_secs(20))?;
             println!("已登录，本机的设备名是 {}", remote::own_node());
         }

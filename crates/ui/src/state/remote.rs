@@ -12,6 +12,8 @@ pub struct RemoteView {
     /// This build has the engine: otherwise nothing of this is shown.
     pub available: bool,
     pub gateway: Option<String>,
+    /// An earlier version logged in to the built-in gateway with a token: that has ended.
+    pub token_ended: bool,
     /// Signed in with an account (otherwise a FastPeer configuration, if `gateway`).
     pub account: Option<AccountInfo>,
     pub book: Book,
@@ -50,6 +52,7 @@ impl AppState {
         RemoteView {
             available: true,
             gateway: remote::gateway(),
+            token_ended: remote::token_login_ended(),
             account: remote::account_info(),
             book: remote::book(),
             login: remote::status(),

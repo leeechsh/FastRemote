@@ -425,10 +425,13 @@ impl MainView {
             (_, _, Some(e)) => ("账号", e),
             _ if signing => ("账号", note.unwrap_or_default()),
             (Some(a), ..) => ("账号", format!("已登录 {}  ·  {}", a.who(), login_text(&r.login).1)),
-            (None, Some(g), None) => ("FastPeer 登录", format!("网关 {g}  ·  {}", login_text(&r.login).1)),
+            (None, Some(g), None) => ("自建网关", format!("网关 {g}  ·  {}", login_text(&r.login).1)),
+            (None, None, None) if r.token_ended && note.is_none() => {
+                ("账号", "以前用 FastPeer 登录配置的登录已停用，请改用 Microsoft 账号登录。登录后，同一账号下的电脑可以互相远程控制".into())
+            }
             (None, None, None) => (
                 "账号",
-                note.unwrap_or_else(|| "没有登录。用 Microsoft 账号登录后，同一账号下的电脑可以互相远程控制。自建网关可以选择 FastPeer 的登录配置".into()),
+                note.unwrap_or_else(|| "没有登录。用 Microsoft 账号登录后，同一账号下的电脑可以互相远程控制。使用自建网关的，可以导入它的登录配置（client.json）".into()),
             ),
         };
         let sign_in = Button::new("remote-sign-in")
@@ -439,7 +442,7 @@ impl MainView {
         let pick = Button::new("remote-login")
             .ghost()
             .small()
-            .label(if logged_in { "更换…" } else { "选择登录配置…" })
+            .label(if logged_in { "更换…" } else { "自建网关…" })
             .on_click(cx.listener(|this, _, _, cx| this.pick_login(cx)));
         let logout = Button::new("remote-logout")
             .ghost()

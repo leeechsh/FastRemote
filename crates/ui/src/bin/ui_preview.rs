@@ -259,9 +259,10 @@ fn main() {
             ..Default::default()
         };
         let book = Book { node: "DESKTOP-PC-1a2b".into(), allow: true, pair_only: false, hosts: vec![device("a", "Office-PC-3c4d", "")], viewers: Vec::new() };
-        let view = uulan_ui::RemoteView { mates: Vec::new(), available: true, gateway: Some("vpn.example.com".into()), book, login: Status::default(), host, account: None };
-        // The login: 0 a FastPeer configuration, 1 none, 2 signing in, 3 an account.
-        let states: [(Page, &str, bool, Option<PairStep>, u8); 13] = [
+        let view = uulan_ui::RemoteView { mates: Vec::new(), available: true, gateway: Some("vpn.example.com".into()), book, login: Status::default(), host, account: None, token_ended: false };
+        // The login: 0 a FastPeer configuration, 1 none, 2 signing in, 3 an account,
+        // 4 none any more: an earlier version had one with a token.
+        let states: [(Page, &str, bool, Option<PairStep>, u8); 14] = [
             (Page::Devices, "home-account", false, None, 3),
             (Page::Devices, "home-empty", false, None, 3),
             (Page::Devices, "home-signed-out", false, None, 1),
@@ -270,6 +271,7 @@ fn main() {
             (Page::Host, "host-remote", false, None, 3),
             (Page::Settings, "settings-remote", false, None, 0),
             (Page::Settings, "settings-signed-out", false, None, 1),
+            (Page::Settings, "settings-token-ended", false, None, 4),
             (Page::Settings, "settings-signing-in", false, None, 2),
             (Page::Settings, "settings-account", false, None, 3),
             (Page::Devices, "pair-calling", false, Some(PairStep::Calling), 3),
@@ -303,6 +305,7 @@ fn main() {
                     (s.signing_in, s.remote_note) = (None, None);
                     match login {
                         1 => s.remote.gateway = None,
+                        4 => (s.remote.gateway, s.remote.token_ended) = (None, true),
                         2 => {
                             s.remote.gateway = None;
                             s.signing_in = Some((0, Default::default()));
