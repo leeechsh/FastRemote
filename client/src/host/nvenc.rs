@@ -44,6 +44,7 @@ const NV_ENC_LOCK_BITSTREAM_VER: u32 = struct_ver(2);
 const NV_ENC_MAP_INPUT_RESOURCE_VER: u32 = struct_ver(4);
 const NV_ENC_REGISTER_RESOURCE_VER: u32 = struct_ver(4);
 const NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER: u32 = struct_ver(1);
+const NV_ENC_SEQUENCE_PARAM_PAYLOAD_VER: u32 = struct_ver(1);
 const NV_ENCODE_API_FUNCTION_LIST_VER: u32 = struct_ver(2);
 
 const NV_ENC_SUCCESS: u32 = 0;
@@ -455,6 +456,19 @@ struct NvEncOpenEncodeSessionExParams {
 }
 const _: () = assert!(std::mem::size_of::<NvEncOpenEncodeSessionExParams>() == 1552);
 
+#[repr(C)]
+struct NvEncSequenceParamPayload {
+    version: u32,
+    in_buffer_size: u32,
+    sps_id: u32,
+    pps_id: u32,
+    spspps_buffer: *mut c_void,
+    out_spspps_payload_size: *mut u32,
+    reserved: [u32; 250],
+    reserved2: [*mut c_void; 64],
+}
+const _: () = assert!(std::mem::size_of::<NvEncSequenceParamPayload>() == 1544);
+
 type FnGetEncodeGuidCount = unsafe extern "system" fn(*mut c_void, *mut u32) -> u32;
 type FnGetEncodeGuids = unsafe extern "system" fn(*mut c_void, *mut GUID, u32, *mut u32) -> u32;
 type FnGetInputFormatCount = unsafe extern "system" fn(*mut c_void, GUID, *mut u32) -> u32;
@@ -476,6 +490,7 @@ type FnOpenEncodeSessionEx =
     unsafe extern "system" fn(*mut NvEncOpenEncodeSessionExParams, *mut *mut c_void) -> u32;
 type FnRegisterResource = unsafe extern "system" fn(*mut c_void, *mut NvEncRegisterResource) -> u32;
 type FnUnregisterResource = unsafe extern "system" fn(*mut c_void, *mut c_void) -> u32;
+type FnGetSequenceParams = unsafe extern "system" fn(*mut c_void, *mut NvEncSequenceParamPayload) -> u32;
 type FnReconfigureEncoder =
     unsafe extern "system" fn(*mut c_void, *mut NvEncReconfigureParams) -> u32;
 type FnGetLastErrorString = unsafe extern "system" fn(*mut c_void) -> *const c_char;
@@ -506,7 +521,7 @@ struct NvEncodeApiFunctionList {
     nv_enc_lock_input_buffer: *mut c_void,
     nv_enc_unlock_input_buffer: *mut c_void,
     nv_enc_get_encode_stats: *mut c_void,
-    nv_enc_get_sequence_params: *mut c_void,
+    nv_enc_get_sequence_params: Option<FnGetSequenceParams>,
     nv_enc_register_async_event: *mut c_void,
     nv_enc_unregister_async_event: *mut c_void,
     nv_enc_map_input_resource: Option<FnMapInputResource>,
@@ -715,6 +730,21 @@ impl SessionHandle {
             && self.input_formats(codec).is_ok_and(|f| f.contains(&NV_ENC_BUFFER_FORMAT_AYUV))
     }
 
+    /// The VPS, SPS and PPS as the encoder writes them now. None: it doesn't say.
+    fn headers(&self) -> Option<Vec<u8>> {
+        let get = self.api.fns().nv_enc_get_sequence_params?;
+        let mut buf = vec![0u8; 1024];
+        let mut len = 0u32;
+        let mut p: NvEncSequenceParamPayload = unsafe { std::mem::zeroed() };
+        p.version = NV_ENC_SEQUENCE_PARAM_PAYLOAD_VER;
+        p.in_buffer_size = buf.len() as u32;
+        p.spspps_buffer = buf.as_mut_ptr().cast();
+        p.out_spspps_payload_size = &mut len;
+        let st = unsafe { get(self.enc, &mut p) };
+        buf.truncate(len as usize);
+        (st == NV_ENC_SUCCESS && !buf.is_empty()).then_some(buf)
+    }
+
     fn unregister_all(&mut self) {
         if let Some(unreg) = self.api.fns().nv_enc_unregister_resource {
             for (_, ptr, _) in self.registered.drain(..) {
@@ -813,6 +843,11 @@ fn configure_codec(
             h.bits |= 1 << 7;
             h.bits &= !((0b11 << 9) | (0b111 << 11));
             h.bits |= (if chroma_444 { 3 } else { 1 }) << 9;
+            // The same number of reference pictures in every preset (P2, P3 and P4 default to 1, 2 and
+            // 4): it is in the SPS and PPS, which would otherwise change with the preset
+            // (`change_preset`). H.264 keeps the defaults: its headers stay the same with them, and
+            // the picture is far better.
+            h.num_ref_l0 = 1;
             fill_vui(&mut h.vui);
         } else {
             let h = &mut cfg.encode_codec_config.h264;
@@ -1091,6 +1126,26 @@ impl NvencEncoder {
         check_status(self.api, st.sess.enc, status, "nvEncReconfigureEncoder")
     }
 
+    /// Another preset, from the next picture on. The SPS and PPS only come with a keyframe: if the
+    /// preset changes them and none follows, the viewer reads all that comes with the old ones, and
+    /// its picture turns to noise. With the same ones it goes on without: a keyframe has to fit into
+    /// one picture's share of the bitrate, and the picture would blur for a moment.
+    fn change_preset(&self, st: &mut NvencState, next: u8, why: &str) {
+        let before = st.sess.headers();
+        if let Err(e) = self.reconfigure(st, next, st.fps, st.kbps) {
+            super::log(format!("nvenc: P{} -> P{next} failed ({e:#}), locking preset", st.preset));
+            st.preset_locked = true;
+            return;
+        }
+        let same = before.is_some() && before == st.sess.headers();
+        super::log(format!("nvenc: preset P{} -> P{next} ({why}{})", st.preset, if same { "" } else { "; other headers: keyframe" }));
+        st.preset = next;
+        if !same {
+            self.force_key.store(true, Relaxed);
+        }
+    }
+
+    /// Another preset when pictures take too long, or far less than they may.
     fn maybe_adapt_preset(&self, st: &mut NvencState, elapsed_ms: f64) {
         if st.preset_locked {
             return;
@@ -1109,37 +1164,19 @@ impl NvencEncoder {
             st.over_streak += 1;
             st.under_streak = 0;
             if st.over_streak >= 8 && st.preset > 1 {
-                let next = st.preset - 1;
                 st.over_streak = 0;
                 st.cooldown = 60;
-                if let Err(e) = self.reconfigure(st, next, st.fps, st.kbps) {
-                    super::log(format!("nvenc: P{} -> P{next} failed ({e:#}), locking preset", st.preset));
-                    st.preset_locked = true;
-                } else {
-                    super::log(format!(
-                        "nvenc: preset P{} -> P{next} (ewma {:.2} ms, {:.2} ms/MP > budget {:.2} ms)",
-                        st.preset, ewma, ewma / self.mp, budget_ms
-                    ));
-                    st.preset = next;
-                }
+                let why = format!("ewma {ewma:.2} ms, {:.2} ms/MP > budget {budget_ms:.2} ms", ewma / self.mp);
+                self.change_preset(st, st.preset - 1, &why);
             }
         } else if ewma < budget_ms * 0.55 {
             st.under_streak += 1;
             st.over_streak = 0;
             if st.under_streak >= 180 && st.preset < 4 {
-                let next = st.preset + 1;
                 st.under_streak = 0;
                 st.cooldown = 120;
-                if let Err(e) = self.reconfigure(st, next, st.fps, st.kbps) {
-                    super::log(format!("nvenc: P{} -> P{next} failed ({e:#}), locking preset", st.preset));
-                    st.preset_locked = true;
-                } else {
-                    super::log(format!(
-                        "nvenc: preset P{} -> P{next} (ewma {:.2} ms, {:.2} ms/MP < 55% budget {:.2} ms)",
-                        st.preset, ewma, ewma / self.mp, budget_ms
-                    ));
-                    st.preset = next;
-                }
+                let why = format!("ewma {ewma:.2} ms, {:.2} ms/MP < 55% budget {budget_ms:.2} ms", ewma / self.mp);
+                self.change_preset(st, st.preset + 1, &why);
             }
         } else {
             st.over_streak = 0;
