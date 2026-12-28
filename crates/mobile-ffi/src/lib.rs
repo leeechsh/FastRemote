@@ -299,6 +299,11 @@ pub unsafe extern "C" fn uulan_mobile_combos(host_os: u8) -> *mut c_char {
 }
 
 #[no_mangle]
+pub extern "C" fn uulan_mobile_pc_keyboard(host_os: u8) -> *mut c_char {
+    c_string(&uulan_core::pc_keyboard::json(host_os).to_string())
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn uulan_mobile_stream_options() -> *mut c_char {
     c_string(&session_ui::stream_options_json().to_string())
 }
@@ -1842,6 +1847,8 @@ mod tests {
         let win_combos: Value = serde_json::from_str(&take_c_str(unsafe { uulan_mobile_combos(OS_WINDOWS) })).unwrap();
         assert!(!win_combos.as_array().unwrap().is_empty());
         assert_eq!(win_combos[0]["keys"], "Win");
+        let keyboard: Value = serde_json::from_str(&take_c_str(uulan_mobile_pc_keyboard(OS_MAC))).unwrap();
+        assert_eq!(keyboard["wide"]["rows"][4][2]["label"], "⌘");
 
         let releases = CString::new(
             r#"[{"tag_name":"android-v0.2.0","html_url":"https://github.com/jizizr/uulan/releases/tag/android-v0.2.0","body":"- 新功能"},

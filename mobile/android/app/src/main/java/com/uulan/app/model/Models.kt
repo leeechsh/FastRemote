@@ -85,6 +85,22 @@ enum class ToolbarHiding(val id: String, val label: String) {
     }
 }
 
+/** The keyboard bar's pages. */
+enum class KeyboardTab(val id: String, val title: String) {
+    /** The phone's own keyboard. */
+    Ime("ime", "输入法"),
+
+    /** Shortcuts and the keys a phone keyboard doesn't have. */
+    Shortcuts("shortcuts", "快捷键"),
+
+    /** A computer's keyboard. */
+    Pc("pc", "电脑键盘");
+
+    companion object {
+        fun fromId(id: String?): KeyboardTab = entries.firstOrNull { it.id == id } ?: Ime
+    }
+}
+
 val FPS_CHOICES = listOf(30, 60, 90, 120, 144)
 
 data class ConnectionPreset(

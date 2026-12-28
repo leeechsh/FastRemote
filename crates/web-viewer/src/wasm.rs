@@ -10,7 +10,7 @@ use std::sync::Arc;
 use uulan_core::audio::AudioQueue;
 use uulan_core::net::now_us;
 use uulan_core::tunnel::{next_packet, Joiner};
-use uulan_core::{keymap, proto, session_ui};
+use uulan_core::{keymap, pc_keyboard, proto, session_ui};
 
 mod js {
     #[link(wasm_import_module = "uulan")]
@@ -137,6 +137,7 @@ extern "C" fn options() {
         "settings": uulan_core::config::Settings::default(),
         "keys": keymap::dom_codes().into_iter().collect::<std::collections::HashMap<_, _>>(),
         "combos": { "mac": session_ui::combos_json(proto::OS_MAC), "windows": session_ui::combos_json(proto::OS_WINDOWS) },
+        "pc_keyboard": { "mac": pc_keyboard::json(proto::OS_MAC), "windows": pc_keyboard::json(proto::OS_WINDOWS) },
         "version": env!("CARGO_PKG_VERSION"),
     }));
 }

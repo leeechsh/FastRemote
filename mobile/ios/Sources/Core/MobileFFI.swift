@@ -467,6 +467,16 @@ enum MobileBridge {
         return UulanRemoteCombos.combos(forHostOS: hostOS)
     }
 
+    /// 电脑键盘's keys for a host with this OS.
+    static func pcKeyboard(hostOS: UInt8) -> PCKeyboard { hostOS == P.osWindows ? windowsKeyboard : macKeyboard }
+    private static let macKeyboard = loadKeyboard(P.osMac)
+    private static let windowsKeyboard = loadKeyboard(P.osWindows)
+    private static func loadKeyboard(_ hostOS: UInt8) -> PCKeyboard {
+        let raw = takeString(uulan_mobile_pc_keyboard(hostOS)) ?? ""
+        let none = PCKeyboard.Block(units: 1, rows: [])
+        return (try? JSONDecoder().decode(PCKeyboard.self, from: Data(raw.utf8))) ?? PCKeyboard(strip: [], wide: none, tall: none)
+    }
+
     /// 检查更新（纯判断，不联网）：{"update": {...} | null} 或 {"error": "..."}。
     static func updateCheck(releasesJSON: String, current: String) -> String {
         takeString(uulan_mobile_update_check(releasesJSON, "ios", current)) ?? #"{"error":"检查更新失败"}"#

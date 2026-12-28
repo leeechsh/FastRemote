@@ -80,6 +80,11 @@ char *uulan_mobile_super_screens(uint8_t host_os);
 /// [{index, label, keys, scancodes: [u16...]}]. Free with uulan_free_string.
 char *uulan_mobile_combos(uint8_t host_os);
 
+/// 电脑键盘's keys for a host with this OS (crates/core/src/pc_keyboard.rs) as JSON:
+/// {strip: [key], wide: {units, rows: [[key]]}, tall: {units, rows}}, a key being {code, label,
+/// shift (or null), width, modifier, types, repeats}. Free with uulan_free_string.
+char *uulan_mobile_pc_keyboard(uint8_t host_os);
+
 /// Returns stream/settings options metadata exported from uulan-core as JSON:
 /// {resolutions: [{id, label, width, height}], fps_choices: [u16...], qualities: [{id, label}],
 ///  codecs: [{id, label}], appearances: [{id, label}]}. Free with uulan_free_string.

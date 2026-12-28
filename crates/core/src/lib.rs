@@ -20,6 +20,7 @@ pub mod headless;
 pub mod link;
 pub mod net;
 pub mod overlay;
+pub mod pc_keyboard;
 pub mod placement;
 pub mod proto;
 #[cfg(not(target_arch = "wasm32"))]

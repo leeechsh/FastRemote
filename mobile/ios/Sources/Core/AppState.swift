@@ -77,6 +77,8 @@ struct MobileControlPrefs: Equatable, Codable {
     /// 显示鼠标按键: the left / right / middle buttons and the wheel over the picture (鼠标指针 only).
     var showMouseButtons: Bool = true
     var toolbarHiding: ToolbarHiding = .never
+    /// The keyboard's page used last: it opens there.
+    var keyboardTab: KeyboardTab = .ime
 
     private static let storageKey = "uulan.mobile.controlPrefs"
     /// Versions before the four-button rail kept "folded" here.
@@ -96,6 +98,7 @@ struct MobileControlPrefs: Equatable, Codable {
         showTouchCursor = (try? c.decode(Bool.self, forKey: .showTouchCursor)) ?? d.showTouchCursor
         showMouseButtons = (try? c.decode(Bool.self, forKey: .showMouseButtons)) ?? d.showMouseButtons
         toolbarHiding = (try? c.decode(ToolbarHiding.self, forKey: .toolbarHiding)) ?? d.toolbarHiding
+        keyboardTab = (try? c.decode(KeyboardTab.self, forKey: .keyboardTab)) ?? d.keyboardTab
     }
 
     static func load() -> MobileControlPrefs {

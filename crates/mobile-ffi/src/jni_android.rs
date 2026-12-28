@@ -203,6 +203,16 @@ pub extern "system" fn Java_com_uulan_app_core_UulanNative_combos<'a>(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_uulan_app_core_UulanNative_pcKeyboard<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass,
+    host_os: jint,
+) -> jni::sys::jstring {
+    let out = uulan_core::pc_keyboard::json(host_os.max(0) as u8).to_string();
+    new_jstring(&mut env, &out)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_uulan_app_core_UulanNative_updateCheck<'a>(
     mut env: JNIEnv<'a>,
     _class: JClass,

@@ -721,6 +721,12 @@ final class RemoteDisplayUIView: UIView, UIGestureRecognizerDelegate, UIPointerI
         return false
     }
 
+    /// With Ctrl or the like down, a tap doesn't wait to see whether another follows: let go together,
+    /// Ctrl would go up before the click it was for. (Two clicks make a double click over there too.)
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        (gestureRecognizer !== doubleTapGR && gestureRecognizer !== doubleTapDragGR) || viewModel.stickyModifiers.isEmpty
+    }
+
     // MARK: - Trackpad & Touch Gesture Handlers
 
     @objc private func handleTrackpadPan(_ gr: UIPanGestureRecognizer) {

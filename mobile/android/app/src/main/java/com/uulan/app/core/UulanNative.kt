@@ -80,6 +80,9 @@ object UulanNative {
 
     @JvmStatic external fun combos(hostOs: Int): String
 
+    /** 电脑键盘's keys for a host with this OS (PcKeyboard.fromJson). */
+    @JvmStatic external fun pcKeyboard(hostOs: Int): String
+
     /** An Android KEYCODE_* -> PC Set-1 scancode, 0 if none (crates/core/src/keymap.rs). */
     @JvmStatic external fun keyFromAndroid(keyCode: Int): Int
 
