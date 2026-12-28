@@ -18,7 +18,7 @@
 #     login keychain, and not added to the keychain search list)
 #   the first "Apple Development" or "Developer ID Application" identity in the keychain
 #   ad-hoc: changes with every build, so the app has to be allowed again after each one
-# $FASTREMOTE_ENGINE_LIB: FastPeer's libfastp2p.dylib, for remote connections. Without it the app
+# $FASTREMOTE_ENGINE_LIB: FastWire's libfastp2p.dylib, for remote connections. Without it the app
 # has none, and shows nothing of them.
 # $UULAN_BUNDLE_ID overrides the bundle id (io.github.leeechsh.fastremote).
 set -eu

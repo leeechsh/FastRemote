@@ -6,7 +6,7 @@
 #
 # Needs Rust (MSVC toolchain), the Windows SDK (GPUI compiles its shaders with its fxc.exe; it
 # comes with the Visual Studio C++ build tools) and NSIS 3 (https://nsis.sourceforge.io).
-# $env:FASTREMOTE_ENGINE_DIR: a folder with FastPeer's fastp2p.dll and libwinpthread-1.dll, for
+# $env:FASTREMOTE_ENGINE_DIR: a folder with FastWire's fastp2p.dll and libwinpthread-1.dll, for
 # remote connections. Without it the installed app has none, and shows nothing of them.
 #   -SkipBuild   package the last build in target\release as it is
 param([switch]$SkipBuild)

@@ -34,15 +34,13 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # The engine of remote connections: FastPeer's libfastp2p, built from this commit of
-  # leeechsh/fastpeer (its session API is on main from 49576c2 on). Change it to take another engine.
-  FASTPEER_COMMIT: 578459a05c4ac5513982a89296391b8b10caf0f2
+  # The engine of remote connections: libfastp2p, built from this commit of leeechsh/FastWire.
+  # Change it to take another engine.
+  FASTWIRE_COMMIT: e0d54191ce36a3eb5bd7a9f9d7e810a23692c2ba
 
 jobs:
-  # Built whole, as FastPeer's own workflow builds it (the target `fastp2p` is also the name of the
-  # command-line program's file, which Ninja builds instead): both Mac targets on the Intel image (clang
-  # cross-compiles to arm64), Windows with MinGW on Linux. Without FASTP2P_BUILTIN_TRUST: FastRemote
-  # carries the gateway's CA itself.
+  # Built as FastWire's own workflow builds it: both Mac targets on the Intel image (clang cross-compiles
+  # to arm64), Windows with MinGW on Linux. FastRemote carries the gateway's CA itself.
   engine:
     name: Engine (${{ matrix.target }})
     strategy:
@@ -57,9 +55,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: leeechsh/fastpeer
-          ref: ${{ env.FASTPEER_COMMIT }}
-          path: fastpeer
+          repository: leeechsh/FastWire
+          ref: ${{ env.FASTWIRE_COMMIT }}
+          path: fastwire
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -71,13 +69,13 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/fastp2p-dev/cross
-          key: engine-deps-${{ matrix.target }}-${{ hashFiles('fastpeer/deps.lock.json', 'fastpeer/scripts/build-deps.py') }}
+          key: engine-deps-${{ matrix.target }}-${{ hashFiles('fastwire/deps.lock.json', 'fastwire/scripts/build-deps.py') }}
       - name: Dependencies
-        working-directory: fastpeer
+        working-directory: fastwire
         run: python3 scripts/build-deps.py ${{ matrix.target }} ${{ matrix.target == 'windows-x86_64' && '--windows-curl-openssl' || '' }}
       - name: Build (Mac)
         if: matrix.target != 'windows-x86_64'
-        working-directory: fastpeer
+        working-directory: fastwire
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DFASTP2P_DEPS_ROOT="$HOME/fastp2p-dev/cross/prefix/${{ matrix.target }}"
@@ -91,7 +89,7 @@ jobs:
           ! otool -L ../engine/libfastp2p.dylib | tail -n +3 | grep -v -e '^[[:space:]]*/System/Library/' -e '^[[:space:]]*/usr/lib/'
       - name: Build (Windows)
         if: matrix.target == 'windows-x86_64'
-        working-directory: fastpeer
+        working-directory: fastwire
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/windows-x86_64.cmake" \
             -DFASTP2P_DEPS_ROOT="$HOME/fastp2p-dev/cross/prefix/windows-x86_64"
