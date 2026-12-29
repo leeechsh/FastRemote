@@ -1776,6 +1776,7 @@ impl Ui {
             mbps,
             latency_ms: Some(s.latency_avg_ms),
             rtt_ms: s.rtt_ms,
+            path: s.path,
             loss: s.loss,
         };
         let fps_tag = if tgt_fps != i.fps {

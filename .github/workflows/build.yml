@@ -36,7 +36,7 @@ env:
   CARGO_TERM_COLOR: always
   # The engine of remote connections: libfastp2p, built from this commit of leeechsh/FastWire.
   # Change it to take another engine.
-  FASTWIRE_COMMIT: e0d54191ce36a3eb5bd7a9f9d7e810a23692c2ba
+  FASTWIRE_COMMIT: b7c8d9cb15ce394926c126d424f6681800c4c4a4
 
 jobs:
   # Built as FastWire's own workflow builds it: both Mac targets on the Intel image (clang cross-compiles

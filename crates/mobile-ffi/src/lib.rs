@@ -1253,6 +1253,24 @@ pub unsafe extern "C" fn uulan_net_loss(h: *const NetSession) -> f64 {
     (*h).totals.lock().unwrap().loss
 }
 
+/// How a session through FastPeer reaches the host, in words (a constant: not to be freed); empty
+/// for one on the local network without it.
+#[no_mangle]
+pub unsafe extern "C" fn uulan_net_path(h: *const NetSession) -> *const c_char {
+    use uulan_core::engine::Path;
+    if h.is_null() {
+        return c"".as_ptr();
+    }
+    match Path::from_code((&(*h).stats).path.load(Relaxed)) {
+        Path::Unknown => c"",
+        Path::Lan => c"局域网",
+        Path::Direct => c"直连",
+        Path::DirectTcp => c"直连（TCP）",
+        Path::Relay => c"中继",
+    }
+    .as_ptr()
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn uulan_net_audio_format(h: *const NetSession, rate: *mut u32, channels: *mut u16) -> bool {
     if h.is_null() {

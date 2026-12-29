@@ -158,7 +158,7 @@ fn call(server: Arc<Server>, s: &Session) {
             }
             let caller = Caller::Engine(s.clone());
             let path = s.stats();
-            log(format!("remote: session from {node}, path {}, {} byte packets", path.path, path.datagram_efficient));
+            log(format!("remote: session from {node}, {}, {} byte packets", path.path.label(), path.datagram_efficient));
             {
                 let (server, s, caller) = (server.clone(), s.clone(), caller.clone());
                 let _ = std::thread::Builder::new().name("host-files".into()).spawn(move || serve_files(&server, &s, &caller, files));

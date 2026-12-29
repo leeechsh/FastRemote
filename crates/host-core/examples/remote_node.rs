@@ -366,15 +366,23 @@ fn view(addr: &str, dir: &std::path::Path, seconds: u64, kbps: u32) {
     let (mut all, mut shown) = (0u64, (0u64, 0u64, 0u64));
     let mut moved = Instant::now();
     let mut over = false;
+    let (mut way, mut frame_at, mut gap) = ("", Instant::now(), Duration::ZERO);
     while !over {
         over = begin.elapsed() >= Duration::from_secs(seconds);
         if moved.elapsed() >= Duration::from_millis(8) {
             moved = Instant::now();
             c.input.mouse_move((all % 1000) as u16, 5);
         }
+        if c.stats.path_label() != way {
+            way = c.stats.path_label();
+            println!("PATH {way} at {} s", begin.elapsed().as_secs());
+        }
         while let Ok(e) = c.events.try_recv() {
             if let Event::Disconnected(why) = &e {
                 return println!("DISCONNECTED after {} s: {why}", begin.elapsed().as_secs());
+            }
+            if let Event::Notice(text) = &e {
+                println!("NOTICE {text} at {} s", begin.elapsed().as_secs());
             }
             if let Event::StreamTargets { fps, kbps, .. } = &e {
                 println!("TARGET {fps} fps {kbps} kbit/s at {} s", begin.elapsed().as_secs());
@@ -383,6 +391,10 @@ fn view(addr: &str, dir: &std::path::Path, seconds: u64, kbps: u32) {
         if let Ok(f) = c.frames.recv_timeout(Duration::from_millis(4)) {
             frames += 1;
             all += 1;
+            if last != 0 {
+                gap = gap.max(frame_at.elapsed());
+            }
+            frame_at = Instant::now();
             bad += (f.data != frame(f.id, f.data.len())) as u64;
             backwards += (f.id <= last) as u64;
             gaps += (f.id.saturating_sub(last + 1) as u64) * (last != 0) as u64;
@@ -402,7 +414,7 @@ fn view(addr: &str, dir: &std::path::Path, seconds: u64, kbps: u32) {
             let path = session.as_ref().map_or(String::new(), |s| {
                 let (p, v) = (s.stats(), s.channel_stats(remote::CH_VIDEO));
                 format!(
-                    ", path {} rtt {:.1} ms, {}/{} B, dropped here {}, waiting {} KB, split {}",
+                    ", path {:?} rtt {:.1} ms, {}/{} B, dropped here {}, waiting {} KB, split {}",
                     p.path, p.rtt_us as f64 / 1000.0, p.datagram_efficient, net_unit(p.datagram_efficient), v.recv_dropped, v.recv_queued / 1024, v.split
                 )
             });
@@ -417,7 +429,7 @@ fn view(addr: &str, dir: &std::path::Path, seconds: u64, kbps: u32) {
         }
     }
     println!("AUDIO lost {} dropouts {}", c.audio.lost.load(Relaxed), c.audio.dropouts.load(Relaxed));
-    println!("DONE {all} frames in {seconds} s, last {last}");
+    println!("DONE {all} frames in {seconds} s, last {last}, longest without one {} ms", gap.as_millis());
 }
 
 fn net_unit(whole: u32) -> usize {

@@ -327,7 +327,8 @@ public enum ViewerStatsFormatter {
         fps: Double,
         mbps: Double,
         rttUs: UInt64,
-        loss: Double
+        loss: Double,
+        path: String = ""
     ) -> [(String, String)] {
         func short(_ v: Double) -> String { String(format: v < 10 ? "%.1f" : "%.0f", v) }
         return [
@@ -336,7 +337,7 @@ public enum ViewerStatsFormatter {
             ("编码", codec),
             ("帧率", String(format: "%.0f fps", fps)),
             ("码率", "\(short(mbps)) Mbit/s"),
-            ("网络", "\(short(Double(rttUs) / 1000)) ms"),
+            ("网络", "\(short(Double(rttUs) / 1000)) ms" + (path.isEmpty ? "" : " \(path)")),
             ("丢包", String(format: "%.1f%%", loss)),
         ]
     }

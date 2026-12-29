@@ -20,9 +20,13 @@ pub const EUNREACH: i32 = -13;
 
 pub const ON_OPEN: u32 = 1;
 pub const ON_CLOSED: u32 = 2;
+/// The path changed.
+pub const ON_PATH: u32 = 4;
 pub const ON_READABLE: u32 = 8;
 pub const ON_WRITABLE: u32 = 16;
 pub const ON_PENDING: u32 = 32;
+/// It lost its path, or has one again (`Info::recovering`).
+pub const ON_RECOVERY: u32 = 64;
 
 /// The longest datagram.
 pub const DATAGRAM_MAX: usize = 1280;
@@ -31,6 +35,9 @@ const REQUIRE_KEY_LISTEN: c_uint = 1;
 const EVENT_STATE: c_int = 0;
 const EVENT_ERROR: c_int = 1;
 const STATE_ONLINE: c_int = 2;
+const STATE_OPEN: c_int = 2;
+const STATE_CLOSED: c_int = 3;
+const STATE_RECOVERING: c_int = 4;
 
 pub type Key = [u8; 32];
 
@@ -56,6 +63,7 @@ struct CConnect {
     expected_key: *const u8,
     flags: c_uint,
     timeout_ms: c_uint,
+    recover_ms: c_uint,
     hello: *const c_void,
     hello_size: usize,
 }
@@ -465,6 +473,8 @@ impl Engine {
             expected_key: expected.map_or(null(), |k| k.as_ptr()),
             flags: REQUIRE_KEY_CONNECT,
             timeout_ms: 0,
+            // The usual 15 s: less than the host waits for a viewer that says nothing.
+            recover_ms: 0,
             hello: hello.as_ptr().cast(),
             hello_size: hello.len(),
         };
@@ -547,7 +557,13 @@ pub struct Session(Arc<Inner>);
 #[derive(Clone, Debug, Default)]
 pub struct Info {
     pub closed: bool,
+    /// Also while it is recovering.
     pub open: bool,
+    /// Its path is gone and the engine looks for another: streams wait, datagrams are turned away
+    /// (`EAGAIN`). It goes on as it was, or closes with `EUNREACH`.
+    pub recovering: bool,
+    /// How it gets there, once it is open.
+    pub path: Path,
     pub peer_node: String,
     /// Proven by the peer.
     pub peer_key: Option<Key>,
@@ -557,15 +573,63 @@ pub struct Info {
     pub close_reason: String,
 }
 
+/// How a session's packets get to the other device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Path {
+    #[default]
+    Unknown = 0,
+    Lan = 1,
+    Direct = 2,
+    /// Between the two devices, but over TCP: what is lost holds up what comes after it.
+    DirectTcp = 3,
+    /// Through a relay site, which can't read it.
+    Relay = 4,
+}
+
+impl Path {
+    pub fn from_code(c: u8) -> Path {
+        match c {
+            1 => Path::Lan,
+            2 => Path::Direct,
+            3 => Path::DirectTcp,
+            4 => Path::Relay,
+            _ => Path::Unknown,
+        }
+    }
+
+    fn of(s: &CStats) -> Path {
+        match s.path {
+            1 => Path::Lan,
+            2 if s.datagrams_native == 0 => Path::DirectTcp,
+            2 => Path::Direct,
+            // (3 was another device: engines don't relay for each other any more.)
+            3 | 4 => Path::Relay,
+            _ => Path::Unknown,
+        }
+    }
+
+    /// For the person at the viewer; empty: nothing to say.
+    pub fn label(self) -> &'static str {
+        match self {
+            Path::Unknown => "",
+            Path::Lan => "局域网",
+            Path::Direct => "直连",
+            Path::DirectTcp => "直连（TCP）",
+            Path::Relay => "中继",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stats {
     /// Counts the changes of path.
     pub path_epoch: u64,
-    /// 1 local network, 2 direct, 3 and 4 relayed.
-    pub path: i32,
+    pub path: Path,
     /// The longest datagram that goes out in one piece.
     pub datagram_efficient: u32,
     pub rtt_us: u32,
+    /// The shortest on this path.
+    pub rtt_min_us: u32,
     pub delivery_rate_bps: u64,
     /// How much of the last second data waited for the path.
     pub send_waiting_percent: u32,
@@ -622,6 +686,13 @@ impl Batch {
     }
 }
 
+fn c_stats(session: P) -> CStats {
+    let mut s: CStats = unsafe { std::mem::zeroed() };
+    s.struct_size = size_of::<CStats>();
+    unsafe { (lib().session_get_stats)(session, &mut s) };
+    s
+}
+
 impl Session {
     pub(crate) fn proxied(r: crate::proxy::Remote) -> Session {
         Session(Arc::new(Inner::Proxied(r)))
@@ -643,9 +714,12 @@ impl Session {
         let mut i: CInfo = unsafe { std::mem::zeroed() };
         i.struct_size = size_of::<CInfo>();
         unsafe { (lib().session_get_info)(s, &mut i) };
+        let open = matches!(i.state, STATE_OPEN | STATE_RECOVERING);
         Info {
-            closed: i.state == 3,
-            open: i.state == 2,
+            closed: i.state == STATE_CLOSED,
+            open,
+            recovering: i.state == STATE_RECOVERING,
+            path: if open { Path::of(&c_stats(s)) } else { Path::Unknown },
             peer_node: field(&i.peer_node),
             peer_key: (i.key_status != 0).then_some(i.peer_key),
             pairing_code: field(&i.pairing_code),
@@ -654,17 +728,16 @@ impl Session {
         }
     }
 
-    /// Through a proxy: none.
+    /// Through a proxy: none (`Info::path` is there).
     pub fn stats(&self) -> Stats {
         let Ok(raw) = self.raw() else { return Stats::default() };
-        let mut s: CStats = unsafe { std::mem::zeroed() };
-        s.struct_size = size_of::<CStats>();
-        unsafe { (lib().session_get_stats)(raw, &mut s) };
+        let s = c_stats(raw);
         Stats {
             path_epoch: s.path_epoch,
-            path: s.path,
+            path: Path::of(&s),
             datagram_efficient: s.datagram_efficient,
             rtt_us: s.rtt_us,
+            rtt_min_us: s.rtt_min_us,
             delivery_rate_bps: s.delivery_rate_bps,
             send_waiting_percent: s.send_waiting_percent,
             packets_sent: s.packets_sent,
@@ -753,7 +826,7 @@ impl Session {
         Ok(Stream { session: self.clone(), id, whole, shared: Arc::default() })
     }
 
-    /// Queues a datagram: `EAGAIN` when the queue is full.
+    /// Queues a datagram: `EAGAIN` when the queue is full, or the session is recovering.
     pub fn send(&self, id: u8, head: &[u8], body: &[u8]) -> Result<(), i32> {
         let raw = match self.raw() {
             Ok(s) => s,
@@ -933,7 +1006,7 @@ mod tests {
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn the_structs_are_laid_out_as_in_the_header() {
-        assert_eq!(size_of::<CConnect>(), 56);
+        assert_eq!(size_of::<CConnect>(), 64);
         assert_eq!(size_of::<CListen>(), 24);
         assert_eq!(size_of::<CInfo>(), 256);
         assert_eq!(size_of::<CStats>(), 96);

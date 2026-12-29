@@ -574,7 +574,8 @@ impl Udp {
                     U_AUDIO => CH_SOUND,
                     _ => CH_INPUT,
                 };
-                if s.send(ch, pkt, &[]).is_err() {
+                // (While it looks for another path nothing goes, which is no sign of a slow one.)
+                if s.send(ch, pkt, &[]).is_err() && !s.info().recovering {
                     self.stats.send_errors.fetch_add(1, Relaxed);
                 }
                 return;
@@ -651,7 +652,7 @@ struct Sender {
     pace_next: Option<Instant>,
     mbps: u64,
     scratch: Vec<u8>,
-    /// The path fell behind (an engine session): frames are left out until a keyframe comes.
+    /// The path fell behind, or is gone (an engine session): frames are left out until a keyframe comes.
     /// When one was last asked for.
     skipping: Option<Instant>,
 }
@@ -790,6 +791,8 @@ impl Sender {
         loop {
             match s.send(CH_VIDEO, pkt, &[]) {
                 Ok(()) => return,
+                // Its path is gone: the rest of the frame would only come late.
+                Err(engine::EAGAIN) if s.info().recovering => return,
                 Err(engine::EAGAIN) => {
                     let since = *since.get_or_insert_with(Instant::now);
                     if since.elapsed() >= STUCK || self.udp.target().1 == 0 {
@@ -895,6 +898,11 @@ impl Sender {
 
     /// Whether a frame isn't sent because the engine session fell too far behind.
     fn leave_out(&mut self, job: &VideoJob, s: &Session) -> bool {
+        if s.info().recovering {
+            // The next frame that goes is a keyframe: asked for once there is a path again.
+            self.skipping = Some(Instant::now());
+            return true;
+        }
         self.udp.queue_peak.fetch_max(s.channel_stats(CH_VIDEO).send_queued as u64, Relaxed);
         if job.flags & VIDEO_F_KEY != 0 {
             self.skipping = None;

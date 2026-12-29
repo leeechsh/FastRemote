@@ -85,6 +85,20 @@ CI 用仓库 Secrets `ANDROID_KEYSTORE`（jks 的 base64）、`ANDROID_KEYSTORE_
 cargo test --workspace
 ```
 
+**经 FastPeer 连接的测试**（只用本机地址，约 50 秒；需要 Python 3.7 以上带 TLS 1.3、openssl，以及一份
+[FastWire](https://github.com/leeechsh/FastWire) 源码和用它编译的 `libfastp2p`，版本见 `build.yml` 的 `FASTWIRE_COMMIT`）：
+
+```bash
+cargo build -p uulan-host-core --example remote_node
+```
+
+```bash
+tools/test-remote.py ../FastWire /path/to/libfastp2p.dylib target/debug/examples/remote_node
+```
+
+两台测试设备配对、传画面和文件，期间切断或更换网络：直连、中继、断网后恢复、直连与中继互换、彻底断网，
+以及对方不在线、没有可用线路、网关太旧时的提示。
+
 **Mac 本机自测**（不需要第二台电脑，先 `tools/package-mac.sh`）：
 
 ```bash

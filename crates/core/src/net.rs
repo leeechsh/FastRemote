@@ -11,7 +11,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -245,6 +245,13 @@ const SMALL_ANSWER_US: u64 = 3_000_000;
 /// Hosts that needed small packets since this process started: asked for right away next time.
 static SMALL_PACKET_HOSTS: Mutex<Vec<IpAddr>> = Mutex::new(Vec::new());
 
+#[cfg(not(target_arch = "wasm32"))]
+const PATH_LOST: &str = "网络中断，正在恢复连接…（恢复前键盘和鼠标不起作用）";
+#[cfg(not(target_arch = "wasm32"))]
+const PATH_BACK: &str = "连接已恢复";
+/// How often an engine session's path is looked at.
+#[cfg(not(target_arch = "wasm32"))]
+const PATH_LOOK_US: u64 = 100_000;
 const SMALL_PACKETS_UNSUPPORTED: &str = "收得到对方的小数据包，但画面的大数据包全被网络丢掉了（常见于 VPN、隧道这类 MTU 偏小的线路）。\
      需要改用小包传画面，对方的 FastRemote 版本较旧还不支持，请把对方更新到最新版";
 
@@ -309,6 +316,8 @@ pub struct Stats {
     pub present_sum: AtomicU64,
     pub present_n: AtomicU64,
     pub rtt_us: AtomicU64,
+    /// engine::Path of a session through FastPeer, else 0.
+    pub path: AtomicU8,
 
     // Live adaptive targets from host (T_STREAM_TARGETS) & display flags
     pub target_fps: AtomicU32,
@@ -359,6 +368,8 @@ pub struct StatsSnapshot {
     #[allow(dead_code)]
     pub present_avg_ms: f64,
     pub rtt_ms: f64,
+    /// engine::Path::label.
+    pub path: &'static str,
     #[allow(dead_code)]
     pub target_fps: u32,
     #[allow(dead_code)]
@@ -368,6 +379,16 @@ pub struct StatsSnapshot {
 }
 
 impl Stats {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn path_label(&self) -> &'static str {
+        crate::engine::Path::from_code(self.path.load(Relaxed)).label()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn path_label(&self) -> &'static str {
+        ""
+    }
+
     pub fn record_rtt(&self, us: u64) {
         self.rtt_us.store(us, Relaxed);
         push_capped(&mut self.telem_samples.lock().unwrap().rtt, us);
@@ -508,6 +529,7 @@ impl Stats {
             decode_avg_ms: avg(&self.decode_sum, &self.decode_n),
             present_avg_ms: avg(&self.present_sum, &self.present_n),
             rtt_ms: self.rtt_us.load(Relaxed) as f64 / 1000.0,
+            path: self.path_label(),
             target_fps: self.target_fps.load(Relaxed),
             target_kbps: self.target_kbps.load(Relaxed),
         }
@@ -612,6 +634,8 @@ pub struct InputSender {
     /// Off on a second screen (until the person turns it on): the keyboard, mouse and touches here
     /// don't reach the host, whichever viewer sends them.
     input_on: AtomicBool,
+    /// `pause`.
+    paused: AtomicBool,
 }
 
 impl InputSender {
@@ -636,6 +660,7 @@ impl InputSender {
             keys: AtomicU32::new(keys.pack()),
             sent_privacy_image: Mutex::new(None),
             input_on: AtomicBool::new(input_on),
+            paused: AtomicBool::new(false),
         })
     }
 
@@ -649,6 +674,20 @@ impl InputSender {
     /// Whether the keyboard, mouse and touches here work the host.
     pub fn input_on(&self) -> bool {
         self.input_on.load(Relaxed)
+    }
+
+    fn takes_input(&self) -> bool {
+        self.input_on() && !self.paused.load(Relaxed)
+    }
+
+    /// The session has no path for now: what is held down is let go, and until it has one again
+    /// the keyboard, mouse and touches do nothing. Kept, they would all arrive at once later, on
+    /// whatever the host shows by then.
+    fn pause(&self, on: bool) {
+        if on {
+            self.release_all();
+        }
+        self.paused.store(on, Relaxed);
     }
 
     pub fn set_input_on(&self, on: bool) {
@@ -681,7 +720,7 @@ impl InputSender {
     }
 
     pub fn mouse_move(&self, x: u16, y: u16) {
-        if !self.input_on() {
+        if !self.takes_input() {
             return;
         }
         let seq = self.seq.fetch_add(1, Relaxed).wrapping_add(1);
@@ -691,7 +730,7 @@ impl InputSender {
     }
 
     pub fn mouse_button(&self, button: u8, down: bool, x: u16, y: u16) {
-        if !self.input_on() {
+        if !self.takes_input() {
             return;
         }
         let mut w = Writer::with_capacity(6);
@@ -701,7 +740,7 @@ impl InputSender {
 
     /// Game mode: press/release wherever the remote pointer currently is.
     pub fn mouse_button_here(&self, button: u8, down: bool) {
-        if !self.input_on() {
+        if !self.takes_input() {
             return;
         }
         let mut w = Writer::with_capacity(6);
@@ -711,7 +750,7 @@ impl InputSender {
 
     /// Game mode: raw mouse deltas.
     pub fn mouse_relative(&self, mut dx: i32, mut dy: i32) {
-        if !self.input_on() {
+        if !self.takes_input() {
             return;
         }
         while dx != 0 || dy != 0 {
@@ -747,7 +786,7 @@ impl InputSender {
     /// Press `keys` in order and release them in reverse, bypassing the key mapping
     /// (scancodes are what the Mac should see: 0xE05B = Command, 0x38 = Option, 0x1D = Control).
     pub fn combo(&self, keys: &[u16]) {
-        if !self.input_on() {
+        if !self.takes_input() {
             return;
         }
         for &k in keys {
@@ -764,7 +803,7 @@ impl InputSender {
 
     /// Units of 1/120 wheel notch; dy > 0 scrolls up.
     pub fn scroll(&self, dx: i16, dy: i16, kind: ScrollKind) {
-        if !self.input_on() {
+        if !self.takes_input() {
             return;
         }
         let mut w = Writer::with_capacity(5);
@@ -792,7 +831,7 @@ impl InputSender {
 
     /// The same of a key called what the host calls it: past the key mapping, as `combo`.
     pub fn host_key(&self, sc: u16, down: bool) {
-        if !self.input_on() {
+        if !self.takes_input() {
             return;
         }
         let repeat = {
@@ -833,7 +872,7 @@ impl InputSender {
 
     /// Lift every key we pressed (focus lost) so nothing sticks on the Mac.
     pub fn release_all(&self) {
-        if !self.input_on() {
+        if !self.takes_input() {
             return;
         }
         let keys: Vec<u16> = self.pressed.lock().unwrap().drain().map(|(k, _)| k).collect();
@@ -2007,8 +2046,19 @@ impl UdpRx {
         raise_thread_priority();
         self.begin();
         let mut batch = Batch::new(64);
+        let (mut looked, mut lost) = (0, false);
         while !self.stop.load(Relaxed) {
-            HB_UDP.store(now_us(), Relaxed);
+            let now = now_us();
+            HB_UDP.store(now, Relaxed);
+            if now.saturating_sub(looked) >= PATH_LOOK_US {
+                looked = now;
+                let i = s.info();
+                self.stats.path.store(i.path as u8, Relaxed);
+                if !i.closed && i.recovering != lost {
+                    lost = i.recovering;
+                    self.path_lost(lost);
+                }
+            }
             let mut got = 0;
             // The small ones first: a pong that waited here for the picture would measure that.
             for ch in [CH_INPUT, CH_SOUND, CH_VIDEO] {
@@ -2024,10 +2074,25 @@ impl UdpRx {
                     }
                 }
             }
-            self.pulse(now_us());
+            // Without a path there is nobody to ask for anything.
+            if !lost {
+                self.pulse(now_us());
+            }
             if got == 0 {
                 s.wait(ON_READABLE, Duration::from_millis(1));
             }
+        }
+    }
+
+    /// The engine session has no path for now, or has one again.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn path_lost(&mut self, lost: bool) {
+        self.input.pause(lost);
+        crumb(if lost { "the session lost its path: recovering" } else { "the session has a path again" });
+        let _ = self.notices.send(Event::Notice(if lost { PATH_LOST } else { PATH_BACK }.into()));
+        if !lost {
+            // What was on its way is gone.
+            self.input.request_keyframe();
         }
     }
 

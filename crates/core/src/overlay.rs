@@ -67,6 +67,8 @@ pub struct StatsView {
     /// From the host's screen to this one; None: not measured.
     pub latency_ms: Option<f64>,
     pub rtt_ms: f64,
+    /// How the packets get there (`engine::Path::label`); empty on the local network without FastPeer.
+    pub path: &'static str,
     /// Percent of the packets that had to be sent again.
     pub loss: f64,
 }
@@ -89,7 +91,10 @@ impl StatsView {
         if let Some(ms) = self.latency_ms {
             rows.push(("延迟", format!("{ms:.0} ms")));
         }
-        rows.push(("网络", format!("{} ms", short(self.rtt_ms))));
+        rows.push(("网络", match self.path {
+            "" => format!("{} ms", short(self.rtt_ms)),
+            path => format!("{} ms {path}", short(self.rtt_ms)),
+        }));
         rows.push(("丢包", format!("{:.1}%", self.loss)));
         rows
     }
@@ -133,6 +138,7 @@ mod tests {
             mbps: 8.24,
             latency_ms: Some(11.4),
             rtt_ms: 0.62,
+            path: "",
             loss: 0.04,
         };
         let text = |v: &StatsView| v.rows().iter().map(|(k, x)| format!("{k} {x}")).collect::<Vec<_>>();
@@ -142,5 +148,7 @@ mod tests {
         );
         (v.target_fps, v.latency_ms) = (Some(60), None);
         assert_eq!(text(&v)[3..6], ["帧率 118/60 fps", "码率 8.2 Mbit/s", "网络 0.6 ms"]);
+        v.path = "中继";
+        assert_eq!(text(&v)[5], "网络 0.6 ms 中继");
     }
 }

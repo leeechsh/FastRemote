@@ -68,6 +68,10 @@ const OVERFLOW_LOSS: f64 = 0.2;
 /// A cut takes two reports to show up (a little less: they don't come exactly 500 ms apart).
 const FAST_CUT_HOLD_US: u64 = 900_000;
 
+/// A report covers half a second and an evaluated window a whole one, and the two ends don't change
+/// paths at the same moment: round trips from sooner after a change may be of the old path.
+const NEW_PATH_US: u64 = 2_500_000;
+
 const BASE_LADDER: [u32; 9] = [30, 40, 48, 60, 72, 90, 100, 120, 144];
 
 #[derive(Debug)]
@@ -85,6 +89,10 @@ pub struct AdaptiveController {
     revision: u32,
 
     baseline_rtt_us: u64,
+    /// How far away the viewer is, where that is known (`set_distance`).
+    distance_us: u64,
+    /// Reports before this may still tell of the path before.
+    measure_from_us: u64,
     /// Queueing delay in the viewer's last report.
     last_queue_us: u64,
     fast_hold_until_us: u64,
@@ -154,6 +162,8 @@ impl AdaptiveController {
             kbps,
             revision: 1,
             baseline_rtt_us: 0,
+            distance_us: 0,
+            measure_from_us: 0,
             last_queue_us: 0,
             fast_hold_until_us: 0,
             bad_net: 0,
@@ -202,11 +212,37 @@ impl AdaptiveController {
         self.last_net_bad
     }
 
+    /// The shortest round trip that the engine saw on this path. Not taken from the viewer's
+    /// reports: in a session that is congested from the start they never show it.
+    pub fn set_distance(&mut self, rtt_us: u64) {
+        self.distance_us = rtt_us;
+    }
+
+    /// The session goes another way now: what was learnt of the old one says nothing of it. To a
+    /// shorter one (`better`) it starts again at the full bitrate, as a
+    /// new session does; to a longer one it goes on with what it had, and is cut where that is too much.
+    pub fn new_path(&mut self, better: bool, now_us: u64) -> Option<RateChange> {
+        (self.baseline_rtt_us, self.last_queue_us) = (0, 0);
+        self.measure_from_us = now_us + NEW_PATH_US;
+        (self.fast_hold_until_us, self.net_clean_secs, self.last_net_bad) = (0, 0, false);
+        self.reset_streaks();
+        let probe = self.probe.take();
+        if better {
+            (self.bitrate_suppress_until_us, self.bitrate_backoff_s) = (0, 30);
+            return self.apply(self.rung, self.start_net_cap_kbps, REASON_PROBE, now_us, false);
+        }
+        // Nobody watches the step up any more that was being tried.
+        probe.and_then(|p| self.apply(p.pre_rung, p.pre_net_cap, REASON_ROLLBACK, now_us, false))
+    }
+
     /// One viewer report (every ~500 ms), before the window it belongs to is evaluated. A queue
     /// that is long or overflowing holds the picture back by its whole length, and loses
     /// keyframes once it is full: the bitrate is cut at once, also during a settle time, and again
     /// every second until the queue drains.
     pub fn on_report(&mut self, rtt_min_us: u64, expected: u32, missing: u32, now_us: u64) -> Option<RateChange> {
+        if now_us < self.measure_from_us {
+            return None;
+        }
         if rtt_min_us > 0 && (self.baseline_rtt_us == 0 || rtt_min_us < self.baseline_rtt_us) {
             self.baseline_rtt_us = rtt_min_us;
         }
@@ -241,7 +277,7 @@ impl AdaptiveController {
 
     /// Evaluates one 1-second window. Returns a change if (fps, kbps) changed.
     pub fn tick(&mut self, m: &OneSecMetrics, now_us: u64) -> Option<RateChange> {
-        if m.client_fresh && m.rtt_min_us > 0 {
+        if m.client_fresh && m.rtt_min_us > 0 && now_us >= self.measure_from_us {
             if self.baseline_rtt_us == 0 || m.rtt_min_us < self.baseline_rtt_us {
                 self.baseline_rtt_us = m.rtt_min_us;
             } else {
@@ -266,9 +302,11 @@ impl AdaptiveController {
         // queue raises every round trip of the window, so judge by the smallest one (the viewer
         // pings every 50 ms). A radio that leaves the channel now and then (AWDL, power save)
         // raises only some: their p95 jumps while the minimum stays low.
+        // The baseline follows a queue that stays, slowly: hence the second limit, which
+        // doesn't (on the local network nobody is far away).
         let queue_us = m.rtt_min_us.saturating_sub(base);
         let delay_bad =
-            m.client_fresh && m.rtt_min_us > 0 && base > 0 && (queue_us > base.max(10_000) || m.rtt_min_us > 25_000);
+            m.client_fresh && m.rtt_min_us > 0 && base > 0 && (queue_us > base.max(10_000) || m.rtt_min_us > 25_000 + 2 * self.distance_us);
         let client_net_bad = loss_bad || delay_bad;
         self.last_net_bad = client_net_bad || local_net_bad;
         let net_bad = local_net_bad || client_net_bad;
@@ -530,6 +568,47 @@ mod tests {
             pkts_expected: 5_000,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_far_viewer_is_no_congestion() {
+        let mut c = AdaptiveController::new(1920, 1080, 60, 60, 50_000, 0);
+        c.set_distance(78_000);
+        for s in 1..60 {
+            let now = s * 1_000_000;
+            let m = OneSecMetrics { rtt_min_us: 80_000, rtt_p95_us: 85_000, ..busy(60) };
+            assert!(c.on_report(80_000, 5_000, 0, now).is_none());
+            assert!(c.tick(&m, now).is_none(), "at {s} s");
+        }
+        assert_eq!(c.kbps(), 50_000);
+        // A queue on top of the distance still is.
+        let m = OneSecMetrics { rtt_min_us: 190_000, rtt_p95_us: 200_000, ..busy(60) };
+        assert!(c.on_report(190_000, 5_000, 0, 60_000_000).is_some());
+        c.tick(&m, 60_000_000);
+        assert!(c.last_net_bad());
+    }
+
+    #[test]
+    fn another_path_is_measured_afresh() {
+        let mut c = AdaptiveController::new(1920, 1080, 60, 60, 50_000, 0);
+        for s in 1..10 {
+            assert!(c.on_report(5_000, 5_000, 0, s * 1_000_000).is_none());
+            assert!(c.tick(&OneSecMetrics { rtt_min_us: 5_000, ..busy(60) }, s * 1_000_000).is_none());
+        }
+        // To a relay: far longer, which is not a queue.
+        assert!(c.new_path(false, 10_000_000).is_none());
+        c.set_distance(69_000);
+        // (The first reports still have some of the old one in them.)
+        assert!(c.on_report(5_000, 5_000, 0, 10_500_000).is_none());
+        assert!(c.tick(&OneSecMetrics { rtt_min_us: 5_000, ..busy(60) }, 11_000_000).is_none());
+        for s in 12..20 {
+            assert!(c.on_report(70_000, 5_000, 0, s * 1_000_000).is_none());
+            assert!(c.tick(&OneSecMetrics { rtt_min_us: 70_000, rtt_p95_us: 75_000, ..busy(60) }, s * 1_000_000).is_none());
+        }
+        // It carries less: cut, as anywhere.
+        assert!(c.on_report(200_000, 5_000, 0, 20_000_000).is_some_and(|r| r.new_kbps < 50_000));
+        // Direct again: at once what was asked for.
+        assert_eq!(c.new_path(true, 21_000_000).map(|r| r.new_kbps), Some(50_000));
     }
 
     #[test]

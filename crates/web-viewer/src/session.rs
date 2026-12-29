@@ -785,6 +785,7 @@ impl Web {
             mbps,
             latency_ms: (n.latency_avg_ms > 0.0).then_some(n.latency_avg_ms),
             rtt_ms: n.rtt_ms,
+            path: n.path,
             loss: n.loss,
         }
         .rows();

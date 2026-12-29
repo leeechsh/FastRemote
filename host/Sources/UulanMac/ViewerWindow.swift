@@ -1412,7 +1412,8 @@ final class ViewerController: NSObject, NSWindowDelegate, NSMenuDelegate {
             fps: fps,
             mbps: mbps,
             rttUs: st.rttUs,
-            loss: st.loss
+            loss: st.loss,
+            path: st.path
         )
         updateStatsDisplay()
     }

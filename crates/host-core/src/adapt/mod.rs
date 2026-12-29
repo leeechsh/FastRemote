@@ -120,6 +120,13 @@ impl Adaptation {
         self.congest.level
     }
 
+    /// The session goes another way now (AdaptiveController::new_path).
+    pub fn new_path(&mut self, better: bool, now_us: u64) -> Vec<Action> {
+        (self.accum, self.enc_sum_us, self.client_reports) = Default::default();
+        self.congest.net_bad.clear();
+        self.ctrl.new_path(better, now_us).map(Action::Rate).into_iter().collect()
+    }
+
     /// Back to the full resolution: the session shows another display now.
     pub fn full_resolution(&mut self) {
         self.congest = CongestLadder::default();

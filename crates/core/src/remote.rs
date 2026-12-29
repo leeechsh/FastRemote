@@ -800,7 +800,13 @@ fn explain(node: &str, code: i32, reason: &str) -> String {
         engine::EKEY => format!(
             "「{node}」的设备密钥和配对时不同，连接已中止。那台电脑重装过 FastRemote 的话，先在「设置」的「远程连接」里移除它，再重新配对；否则可能有人冒充它"
         ),
-        engine::EUNREACH => format!("连不上「{node}」：它不在线，或两边的网络之间打不通直连（这个版本还不能中继）"),
+        engine::EUNREACH if reason.contains("offline") => {
+            format!("「{node}」不在线：请确认那台电脑开着，上面的 FastRemote 在运行并且已经登录")
+        }
+        engine::EUNREACH => format!("连不上「{node}」：两边的网络之间打不通直连，也没有可用的中继。请稍后再试，或换个网络"),
+        engine::EUNSUPPORTED if reason.contains("gateway") => {
+            "登录的 FastPeer 网关版本太旧，这个版本的 FastRemote 用不了：请先升级网关".into()
+        }
         engine::EUNSUPPORTED => format!("「{node}」不支持远程连接：请把那边的 FastRemote 更新到最新版"),
         engine::EDENIED => format!("「{node}」没有接受连接：请确认那边的 FastRemote 开着，并打开了「允许被控」和远程连接"),
         engine::ETIMEDOUT => format!("「{node}」没有回应，请稍后再试"),
@@ -1133,6 +1139,15 @@ mod tests {
             assert!(check_node(&n).is_ok(), "{n}");
         }
         assert_eq!(default_node("Jane's Mac", "0123456789"), "Jane-s-Mac-012345");
+    }
+
+    #[test]
+    fn why_nothing_came_about() {
+        let why = |code, reason| explain("Office-PC-1", code, reason);
+        assert!(why(engine::EUNREACH, "peer offline").contains("不在线"));
+        assert!(why(engine::EUNREACH, "could not reach the peer").contains("中继"));
+        assert!(why(engine::EUNSUPPORTED, "update the gateway").contains("升级网关"));
+        assert!(why(engine::EUNSUPPORTED, "update the peer device").contains("更新到最新版"));
     }
 
     #[test]

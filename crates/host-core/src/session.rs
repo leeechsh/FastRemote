@@ -1069,6 +1069,7 @@ pub(crate) fn run(server: Arc<Server>, stream: Stream, caller: Caller, viewer: S
             ticks: 0,
             five: FiveSec::default(),
             tlog: server.tlog.clone(),
+            route: Route::default(),
         };
         server.udp.set_pace_mbps(control.adapt.pace.mbps() as u64);
         let _ = std::thread::Builder::new().name("host-control".into()).spawn(move || control.run(rx));
@@ -1131,6 +1132,41 @@ struct Control {
     ticks: u64,
     five: FiveSec,
     tlog: Option<Arc<TelemetryLog>>,
+    route: Route,
+}
+
+/// How an engine session reaches the viewer, as last looked at.
+#[derive(Default)]
+struct Route {
+    recovering: bool,
+    epoch: u64,
+    path: uulan_core::engine::Path,
+}
+
+/// What became of the route since the last look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Turn {
+    Same,
+    /// It has just gone.
+    Lost,
+    /// Still none.
+    Waiting,
+    /// Another one, or the old one is back. `better`: a shorter kind.
+    New { better: bool },
+}
+
+impl Route {
+    fn look(&mut self, now: Route) -> Turn {
+        use uulan_core::engine::Path;
+        let was = std::mem::replace(self, now);
+        match (was.recovering, self.recovering) {
+            (false, true) => Turn::Lost,
+            (true, true) => Turn::Waiting,
+            (false, false) if was.epoch == self.epoch || was.epoch == 0 => Turn::Same,
+            // (Their codes go from the shortest to the longest.)
+            _ => Turn::New { better: self.path != Path::Unknown && (self.path as u8) < was.path as u8 },
+        }
+    }
 }
 
 impl Control {
@@ -1417,7 +1453,31 @@ impl Control {
         if other_rate {
             (host.cap_frames, host.enc_superseded, host.enc_queue) = (v.encoded, 0, Default::default());
         }
-        for act in self.adapt.tick(&host, &deltas, last_rx, self.hidden, now) {
+        let turn = match &s.caller {
+            Caller::Engine(e) => {
+                let (i, st) = (e.info(), e.stats());
+                self.adapt.ctrl.set_distance(st.rtt_min_us as u64);
+                self.route.look(Route { recovering: i.recovering, epoch: st.path_epoch, path: i.path })
+            }
+            Caller::Lan(_) => Turn::Same,
+        };
+        let acts = match turn {
+            Turn::Same => self.adapt.tick(&host, &deltas, last_rx, self.hidden, now),
+            Turn::Lost => {
+                log("the path to the viewer is gone: waiting for another");
+                // The key-ups can't come: a key held down would repeat until then.
+                if let Some(i) = s.input.lock().unwrap().clone() {
+                    i.release_all();
+                }
+                Vec::new()
+            }
+            Turn::Waiting => Vec::new(),
+            Turn::New { better } => {
+                log(format!("another path to the viewer: {}", self.route.path.label()));
+                self.adapt.new_path(better, now)
+            }
+        };
+        for act in acts {
             match act {
                 Action::Pace { old, new } => {
                     s.udp.set_pace_mbps(new as u64);
@@ -1645,5 +1705,29 @@ impl Watched {
 
     fn paste(&self) {
         self.input.paste();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uulan_core::engine::Path;
+
+    #[test]
+    fn turns_of_the_route() {
+        let mut r = Route::default();
+        let mut look = |recovering, epoch, path| r.look(Route { recovering, epoch, path });
+        // The first look finds the path it began with.
+        assert_eq!(look(false, 1, Path::Relay), Turn::Same);
+        assert_eq!(look(false, 1, Path::Relay), Turn::Same);
+        assert_eq!(look(false, 2, Path::Direct), Turn::New { better: true });
+        assert_eq!(look(true, 2, Path::Direct), Turn::Lost);
+        assert_eq!(look(true, 2, Path::Direct), Turn::Waiting);
+        assert_eq!(look(false, 3, Path::Relay), Turn::New { better: false });
+        // Back on the same one: what was measured is old even so.
+        assert_eq!(look(true, 3, Path::Relay), Turn::Lost);
+        assert_eq!(look(false, 3, Path::Relay), Turn::New { better: false });
+        assert_eq!(look(false, 4, Path::Direct), Turn::New { better: true });
+        assert_eq!(look(false, 5, Path::Direct), Turn::New { better: false });
     }
 }

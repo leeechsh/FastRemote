@@ -14,7 +14,7 @@
 //! drops them; streams take turns with a window, so that a file being sent can't hold up the
 //! picture behind it.
 
-use crate::engine::{self, Batch, Info, Key, Priority, Session, ECLOSED, ETIMEDOUT, ON_CLOSED, ON_OPEN, ON_PENDING, ON_READABLE};
+use crate::engine::{self, Batch, Info, Key, Path, Priority, Session, ECLOSED, ETIMEDOUT, ON_CLOSED, ON_OPEN, ON_PATH, ON_PENDING, ON_READABLE, ON_RECOVERY};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
@@ -46,7 +46,6 @@ const DGRAM_ROOM: usize = 1 << 20;
 const HANDSHAKE: Duration = Duration::from_secs(5);
 /// The engine logs in (20 s at most) before it calls.
 const CONNECT: Duration = Duration::from_secs(40);
-const ON_PATH: u32 = 4;
 
 // From the app.
 const C_CONNECT: u8 = 1;
@@ -258,7 +257,9 @@ fn encode_info(seen: u32, i: &Info) -> Vec<u8> {
     let mut b = Vec::with_capacity(128);
     b.extend_from_slice(&seen.to_le_bytes());
     b.push(i.closed as u8);
-    b.push(i.open as u8);
+    // Open, and then: whether it is recovering, and its path. (It was only
+    // the first bit once: an app that still reads it so takes any of them for open.)
+    b.push(if i.open { 1 | (i.recovering as u8) << 1 | (i.path as u8) << 2 } else { 0 });
     b.push(i.peer_key.is_some() as u8);
     b.extend_from_slice(&i.peer_key.unwrap_or_default());
     b.extend_from_slice(&i.close_code.to_le_bytes());
@@ -271,13 +272,14 @@ fn encode_info(seen: u32, i: &Info) -> Vec<u8> {
 fn decode_info(b: &[u8]) -> Option<(u32, Info)> {
     let mut f = Fields(b);
     let seen = f.u32()?;
-    let (closed, open, has_key) = (f.u8()? != 0, f.u8()? != 0, f.u8()? != 0);
+    let (closed, how, has_key) = (f.u8()? != 0, f.u8()?, f.u8()? != 0);
+    let (open, recovering, path) = (how != 0, how & 2 != 0, Path::from_code(how >> 2));
     let key: Key = f.take(32)?.try_into().ok()?;
     let close_code = f.i32()?;
     let peer_node = f.short()?;
     let pairing_code = f.short()?;
     let close_reason = String::from_utf8_lossy(f.rest()).into_owned();
-    Some((seen, Info { closed, open, peer_node, peer_key: has_key.then_some(key), pairing_code, close_code, close_reason }))
+    Some((seen, Info { closed, open, recovering, path, peer_node, peer_key: has_key.then_some(key), pairing_code, close_code, close_reason }))
 }
 
 fn serve_one(mut tcp: TcpStream, key: &Key) -> io::Result<()> {
@@ -334,7 +336,7 @@ fn watch(c: &Served) {
     let mut last = Vec::new();
     loop {
         let seen = c.seen.load(Relaxed);
-        let got = c.s.wait((ON_PENDING | ON_OPEN) & !seen | ON_PATH, Duration::from_millis(250));
+        let got = c.s.wait((ON_PENDING | ON_OPEN) & !seen | ON_PATH | ON_RECOVERY, Duration::from_millis(250));
         c.seen.fetch_or(got & (ON_PENDING | ON_OPEN | ON_CLOSED), Relaxed);
         let seen = c.seen.load(Relaxed);
         let now = encode_info(seen, &c.s.info());
@@ -827,6 +829,8 @@ mod tests {
         let i = Info {
             closed: true,
             open: false,
+            recovering: false,
+            path: Path::Unknown,
             peer_node: "Office-PC-1".into(),
             peer_key: Some([9; 32]),
             pairing_code: "123456".into(),
@@ -835,6 +839,9 @@ mod tests {
         };
         let (seen, back) = decode_info(&encode_info(ON_OPEN | ON_CLOSED, &i)).unwrap();
         assert_eq!(seen, ON_OPEN | ON_CLOSED);
+        assert_eq!(format!("{back:?}"), format!("{i:?}"));
+        let i = Info { closed: false, open: true, recovering: true, path: Path::Relay, ..i };
+        let (_, back) = decode_info(&encode_info(ON_OPEN, &i)).unwrap();
         assert_eq!(format!("{back:?}"), format!("{i:?}"));
     }
 
