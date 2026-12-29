@@ -625,6 +625,8 @@ pub struct Stats {
     /// Counts the changes of path.
     pub path_epoch: u64,
     pub path: Path,
+    /// Datagrams go over TCP there: none gets lost, one that is late holds up those after it.
+    pub lossless: bool,
     /// The longest datagram that goes out in one piece.
     pub datagram_efficient: u32,
     pub rtt_us: u32,
@@ -735,6 +737,7 @@ impl Session {
         Stats {
             path_epoch: s.path_epoch,
             path: Path::of(&s),
+            lossless: s.path != 0 && s.datagrams_native == 0,
             datagram_efficient: s.datagram_efficient,
             rtt_us: s.rtt_us,
             rtt_min_us: s.rtt_min_us,

@@ -36,6 +36,8 @@ pub struct Options {
     pub telemetry_log: Option<std::path::PathBuf>,
     /// The file that keeps where each second screen was on this computer's desktop (None: not kept).
     pub second_screens: Option<std::path::PathBuf>,
+    /// As if every viewer came over the internet (tests).
+    pub outside: bool,
 }
 
 impl Default for Options {
@@ -49,6 +51,7 @@ impl Default for Options {
             discovery: true,
             telemetry_log: None,
             second_screens: None,
+            outside: false,
         }
     }
 }

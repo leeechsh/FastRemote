@@ -6,10 +6,11 @@ pub const MAX_PAYLOAD: usize = 1376;
 /// Video bytes per fragment once the viewer asked for small packets (T_SMALL_PACKETS): 1200 bytes
 /// of UDP payload, which fits a path with an MTU of 1280.
 pub const SMALL_PAYLOAD: usize = 1176;
-/// The same over an engine session (`remote`), with the 24 bytes before them: what fits one of its
-/// datagrams on a path that takes full packets, and on one that only takes QUIC's smallest.
-pub const ENGINE_PAYLOAD: usize = 1280 - 24;
-pub const ENGINE_SMALL_PAYLOAD: usize = 1152 - 24;
+/// The same over an engine session (`remote`), with the 30 bytes before the longest of them (U_FEC):
+/// what fits one of its datagrams on a path that takes full packets, and on one that only takes QUIC's
+/// smallest.
+pub const ENGINE_PAYLOAD: usize = 1280 - 30;
+pub const ENGINE_SMALL_PAYLOAD: usize = 1152 - 30;
 /// U_VIDEO flags: the frame is a keyframe; its fragments carry SMALL_PAYLOAD bytes each; it is
 /// a region packet (`regions`: 局部更新, only once granted in HelloAck).
 pub const VIDEO_F_KEY: u8 = 1 << 0;
@@ -130,6 +131,31 @@ pub const T_SECOND_SCREEN: u8 = 0x28;
 /// of the password exchange. The Hello follows encrypted, without the password. A host from before it
 /// closes the connection.
 pub const T_SECURE: u8 = 0x2C;
+/// Host -> client, on a far link and only if its Hello had CAP_FEC, after the frame it repairs (`fec`):
+/// u32 frame id, u16 its number, u16 fragments of the frame, u64 capture time, u8 blocks, u8 repair
+/// packets per block, u32 length of the frame, bytes. Flags as U_VIDEO's.
+pub const U_FEC: u8 = 0x1C;
+/// The same for sound, after AUDIO_GROUP packets of it: u32 sequence number of the first, u8 how many,
+/// and all of them (without their UDP header) added up with XOR, shorter ones filled up with 0.
+pub const U_AUDIO_FEC: u8 = 0x1D;
+pub const AUDIO_GROUP: usize = 4;
+/// Host -> client, to a viewer with CAP_FEC: one of a train of packets that shows what the link carries.
+/// u32 number of the train, u16 which one, u16 how many, filled up to PROBE_BYTES (small enough for
+/// every tunnel).
+pub const U_PROBE: u8 = 0x1E;
+pub const PROBE_BYTES: usize = 1200;
+/// Client -> host, once the last one is here or none came for PROBE_WAIT_US: u32 number of the train,
+/// u16 how many came, u16 of how many, u32 bytes of those after the first, u32 us from the first to the
+/// last.
+pub const U_PROBE_ANSWER: u8 = 0x1F;
+pub const PROBE_WAIT_US: u64 = 60_000;
+/// Hello stream trailer: the viewer takes U_FEC and U_AUDIO_FEC, and answers U_PROBE.
+pub const CAP_FEC: u32 = 1 << 15;
+/// Hello stream trailer: the viewer takes AUDIO_OPUS.
+pub const CAP_OPUS: u32 = 1 << 16;
+/// A round trip above this is no LAN: asking again for what was lost takes noticeably long, and the
+/// delay says nothing about congestion.
+pub const FAR_RTT_US: u64 = 15_000;
 pub const BYE_REPLACED: u8 = 1;
 pub const BYE_CLOSED_ON_HOST: u8 = 2;
 /// The viewer closes this connection only to make the next one (new settings): its privacy screen
@@ -272,6 +298,11 @@ pub const U_PONG: u8 = 0x15;
 pub const U_HEARTBEAT: u8 = 0x16;
 pub const U_MOUSE_REL: u8 = 0x17;
 pub const U_AUDIO: u8 = 0x18;
+/// Before the samples of a U_AUDIO.
+pub const AUDIO_HEADER: usize = 19;
+/// In its channel count, to a far viewer with CAP_OPUS: instead of samples a u16 length and an Opus
+/// packet follow.
+pub const AUDIO_OPUS: u8 = 0x80;
 pub const U_TELEMETRY: u8 = 0x19;
 /// Client -> host: the sequence numbers (u32 each) of sound packets that didn't arrive. Older hosts
 /// ignore it.

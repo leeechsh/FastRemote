@@ -3,6 +3,7 @@
 //! file connection. The platform only opens capture/encode, injects input and reads/writes its
 //! clipboard (platform.rs).
 
+use crate::adapt::far::Train;
 use crate::adapt::{Action, Adaptation, AdaptiveController, HostInterval, PaceController};
 use crate::hello::{self, Hello, HelloAck, HelloError};
 use crate::inject::InputQueue;
@@ -11,7 +12,7 @@ use crate::privacy::PrivacyCtl;
 use crate::regions::pace::Motion;
 use crate::second_screen::SecondScreen;
 use crate::server::{Server, Status};
-use crate::stream::{effective_kbps, hidden_kbps, sharp_pointer_scale, Geometry, RegionRates};
+use crate::stream::{effective_kbps, hidden_kbps, sharp_pointer_scale, window_size, Geometry, RegionRates};
 use crate::telemetry::{TelemetryDelta, TelemetryInbox};
 use crate::telemetry_log::{self, TelemetryLog};
 use serde_json::json;
@@ -75,6 +76,8 @@ enum Cmd {
     Switched(VideoInfo),
     /// The second screen was moved.
     Side(Option<Side>),
+    /// How a train of packets arrived.
+    Train(Train),
     Stop,
 }
 
@@ -87,6 +90,7 @@ pub struct SessionLink {
     hello_sent: AtomicBool,
     stopped: AtomicBool,
     last_keyframe_us: AtomicU64,
+    keyframe_gap_us: AtomicU64,
     video: Mutex<Option<Arc<dyn Video>>>,
     cursor_scale: AtomicU32,
     /// The viewer wants the pointer in full detail: the display's width in its pixels (else 0).
@@ -113,6 +117,7 @@ impl SessionLink {
             hello_sent: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             last_keyframe_us: AtomicU64::new(0),
+            keyframe_gap_us: AtomicU64::new(0),
             video: Mutex::new(None),
             cursor_scale: AtomicU32::new(1f32.to_bits()),
             sharp_pointer: AtomicBool::new(false),
@@ -157,11 +162,11 @@ impl SessionLink {
     }
 
     /// A keyframe for the viewer; at most one forced keyframe per 400 ms (they are large, and
-    /// on a lossy link back-to-back ones pile up and make the loss worse).
+    /// on a lossy link back-to-back ones pile up and make the loss worse); fewer over a full link.
     pub fn request_keyframe(&self) {
         let now = now_us();
         let last = self.last_keyframe_us.load(Relaxed);
-        if last != 0 && now.saturating_sub(last) < 400_000 {
+        if last != 0 && now.saturating_sub(last) < self.keyframe_gap_us.load(Relaxed).max(400_000) {
             return;
         }
         self.last_keyframe_us.store(now, Relaxed);
@@ -279,6 +284,8 @@ impl SessionLink {
 pub struct Session {
     pub link: Arc<SessionLink>,
     pub(crate) caller: Caller,
+    /// Its viewer comes over the internet, at the time.
+    outside: Arc<AtomicBool>,
     /// An encrypted session's.
     keys: Option<Keys>,
     /// The file connections it has had (each FILE_HELLO is good for one).
@@ -812,6 +819,10 @@ pub(crate) fn run(
         Caller::Engine(s) => crate::guess::From::Device(s.info().peer_key.unwrap_or_default()),
     };
     let public = matches!(from, crate::guess::From::Address(IpAddr::V4(ip)) if uulan_core::discovery::is_public(ip));
+    let outside = Arc::new(AtomicBool::new(match &caller {
+        Caller::Lan(_) => public || server.opts.outside,
+        Caller::Engine(s) => s.info().path != uulan_core::engine::Path::Lan,
+    }));
     if ty == T_HELLO && public && behind.is_none() {
         log("not encrypted, from the open internet: rejected");
         return refuse(2, &reason::not_encrypted(who));
@@ -821,6 +832,12 @@ pub(crate) fn run(
         return refuse(1, &reason::too_many_guesses(who, wait));
     }
     let mut keys = None;
+    // The first round trip to the viewer (0: not known).
+    // (An engine session has seen some already.)
+    let mut first_rtt = match &caller {
+        Caller::Engine(s) => s.stats().rtt_min_us as u64,
+        Caller::Lan(_) => 0,
+    };
     if ty == T_SECURE {
         let half = Half::new(&server.password(), true);
         let mine = half.message().to_vec();
@@ -830,6 +847,7 @@ pub(crate) fn run(
         if out.lock().unwrap().send(T_SECURE, &mine).is_err() {
             return;
         }
+        let asked = Instant::now();
         let (seal, open) = k.control(secure::Side::Host);
         rd.open_with(open);
         body = match rd.recv() {
@@ -841,6 +859,8 @@ pub(crate) fn run(
             }
             _ => return,
         };
+        // (A lost packet can make it long too; the viewer's reports then say so.)
+        first_rtt = asked.elapsed().as_micros() as u64;
         out.lock().unwrap().seal_with(seal);
         keys = Some(k);
     }
@@ -880,6 +900,7 @@ pub(crate) fn run(
     let session = Arc::new(Session {
         link: link.clone(),
         caller: caller.clone(),
+        outside: outside.clone(),
         keys: keys.clone(),
         file_hellos: Mutex::default(),
         host: host.clone(),
@@ -942,7 +963,7 @@ pub(crate) fn run(
     *session.input.lock().unwrap() = input.clone();
     {
         let (i1, i2) = (input.clone(), input.clone());
-        let (l, s) = (Arc::downgrade(&link), Arc::downgrade(&session));
+        let (l, l2, s) = (Arc::downgrade(&link), Arc::downgrade(&link), Arc::downgrade(&session));
         server.udp.begin_session(
             token,
             caller,
@@ -969,12 +990,26 @@ pub(crate) fn run(
                         s.inbox.lock().unwrap().push(t, now_us());
                     }
                 }),
+                train: Box::new(move |t| {
+                    if let Some(ctl) = l2.upgrade().and_then(|l| l.ctl.lock().unwrap().clone()) {
+                        let _ = ctl.send(Cmd::Train(t));
+                    }
+                }),
             },
         );
     }
 
     let req_fps = hello.fps;
     let stream = hello.grant_stream(host.caps());
+    // (It has the viewer's part of the password exchange in it, a few ms on a phone.)
+    let far_rtt = Some(first_rtt).filter(|rtt| outside.load(Relaxed) || *rtt > FAR_RTT_US + 5_000);
+    let controller = move |base: (u32, u32), now: u64| {
+        let mut c = AdaptiveController::new(base.0, base.1, req_fps, fps, kbps, now);
+        if far_rtt.is_some() {
+            c.go_far(crate::adapt::far::START_KBPS);
+        }
+        c
+    };
     let spec = VideoSpec {
         req: hello.req,
         regions: stream,
@@ -987,7 +1022,7 @@ pub(crate) fn run(
         cursor_in_video,
         audio: granted & F_AUDIO != 0,
         rates: Box::new(move |base, size| {
-            let c = AdaptiveController::new(base.0, base.1, req_fps, fps, kbps, 0);
+            let c = controller(base, 0);
             (c.fps(), effective_kbps(c.kbps(), base, size))
         }),
         motion,
@@ -1014,7 +1049,19 @@ pub(crate) fn run(
     if info.chroma_444 {
         granted |= F_CHROMA_444;
     }
-    let ctrl = AdaptiveController::new(info.base.0, info.base.1, req_fps, fps, kbps, now_us());
+    let mut ctrl = controller(info.base, now_us());
+    ctrl.codec(info.hevc);
+    let mut adapt = Adaptation::new(ctrl, PaceController::new(server.opts.pace_max_mbps), telemetry);
+    adapt.first_rtt(first_rtt);
+    if let Some(rtt) = far_rtt {
+        adapt.go_far(rtt, now_us());
+        server.udp.set_far(rtt.max(1), 0.01, 0.0, false, crate::adapt::far::START_KBPS);
+        log(format!("the viewer is {}: {} ms", if outside.load(Relaxed) { "on the internet" } else { "far away" }, rtt / 1000));
+    }
+    server.udp.set_fec(hello.stream.unwrap_or(0) & CAP_FEC != 0);
+    server.udp.set_opus(hello.stream.unwrap_or(0) & CAP_OPUS != 0);
+    server.udp.set_pace_mbps(adapt.pace_mbps() as u64);
+    let ctrl = &adapt.ctrl;
     let (display_id, display_name) = platform.display();
     let ack = HelloAck {
         token,
@@ -1117,8 +1164,8 @@ pub(crate) fn run(
         let control = Control {
             session: session.clone(),
             video,
-            regions: RegionRates::new(ctrl.fps()),
-            adapt: Adaptation::new(ctrl, PaceController::new(server.opts.pace_max_mbps), telemetry),
+            regions: RegionRates::new(adapt.ctrl.fps()),
+            adapt,
             geometry,
             hidden: false,
             resize_due: false,
@@ -1129,7 +1176,6 @@ pub(crate) fn run(
             tlog: server.tlog.clone(),
             route: Route::default(),
         };
-        server.udp.set_pace_mbps(control.adapt.pace.mbps() as u64);
         let _ = std::thread::Builder::new().name("host-control".into()).spawn(move || control.run(rx));
     }
     // Stopped while starting (replaced): don't leave the adapters running.
@@ -1229,6 +1275,7 @@ impl Route {
 
 impl Control {
     fn run(mut self, rx: Receiver<Cmd>) {
+        self.probe();
         let mut next = Instant::now() + TICK;
         loop {
             match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
@@ -1259,8 +1306,10 @@ impl Control {
                         self.publish();
                     }
                 }
+                Ok(Cmd::Train(t)) => self.on_train(&t),
                 Err(RecvTimeoutError::Timeout) => {
                     self.tick();
+                    self.probe();
                     next += TICK;
                     if next < Instant::now() {
                         next = Instant::now() + TICK;
@@ -1273,6 +1322,39 @@ impl Control {
         }
     }
 
+    /// Sends a train of packets when it is time for one. (Nobody looks at a minimized viewer.)
+    fn probe(&mut self) {
+        let udp = &self.session.udp;
+        if self.telemetry && !self.hidden && udp.takes_trains() {
+            if let Some((id, kbps)) = self.adapt.probe(now_us()) {
+                udp.send_train(id, kbps);
+            }
+        }
+    }
+
+    fn on_train(&mut self, t: &Train) {
+        let before = self.adapt.ctrl.net_cap_kbps();
+        let mut reason = None;
+        for act in self.adapt.on_train(t, self.regions.active(), now_us()) {
+            match act {
+                Action::Pace { new, .. } => self.session.udp.set_pace_mbps(new as u64),
+                Action::Rate(c) => {
+                    self.regions.changed(&c);
+                    reason = Some(c.reason);
+                    if c.net_cap_kbps.abs_diff(before) * 10 > before {
+                        log(format!("the link carries more or less than thought: {before} -> {} kbps", c.net_cap_kbps));
+                    }
+                    if let Some(t) = &self.tlog {
+                        t.event("rate_change", telemetry_log::rate_change(&c));
+                    }
+                }
+                Action::Congest { .. } => {}
+            }
+        }
+        self.retarget(reason);
+        self.probe();
+    }
+
     fn link(&self) -> &SessionLink {
         &self.session.link
     }
@@ -1280,13 +1362,18 @@ impl Control {
     /// The frame rate and bitrate aimed for, at the session's full size.
     fn targets(&self) -> (u32, u32) {
         let c = &self.adapt.ctrl;
-        self.regions.now(c.fps(), c.kbps(), c.net_cap_kbps())
+        self.regions.now(c.fps(), c.kbps(), c.net_cap_kbps(), c.most_fps())
     }
 
     /// What the encoder gets: for the stream's size, and for a minimized viewer.
     fn rate_now(&self) -> (u32, u32) {
         let (fps, kbps) = self.targets();
-        let kbps = effective_kbps(kbps, self.geometry.base, self.geometry.cur);
+        // (A picture made smaller because a far link is slow gets all of what that carries.)
+        let base = match self.geometry.congest {
+            level if level > 0 && self.adapt.far().is_some() => window_size(self.geometry.base, None, level),
+            _ => self.geometry.base,
+        };
+        let kbps = effective_kbps(kbps, base, self.geometry.cur);
         if self.hidden {
             (HIDDEN_FPS, hidden_kbps(kbps, fps))
         } else {
@@ -1424,7 +1511,7 @@ impl Control {
                 "send_kbps": u.bytes as f64 * 8.0 * 2.0 / 1000.0,
                 "retransmits": u.retransmits,
                 "send_errors": u.send_errors,
-                "pace_mbps": self.adapt.pace.mbps(),
+                "pace_mbps": self.adapt.pace_mbps(),
             },
         });
         if let Some(last) = deltas.last() {
@@ -1507,14 +1594,25 @@ impl Control {
             send_queue: u.send_queue,
             send_errors: u.send_errors as u32,
             regions: self.regions.active(),
+            sent_bytes: u.bytes,
+            repair_bytes: u.repair_bytes,
+            resent_bytes: u.resent_bytes,
+            repairs: s.udp.sends_repair().then(|| s.udp.extra_rows()),
+            outside: s.outside.load(Relaxed),
+            waited_us: u.waited_us,
         };
         if other_rate {
             (host.cap_frames, host.enc_superseded, host.enc_queue) = (v.encoded, 0, Default::default());
         }
+        let mut rtt = 0;
         let turn = match &s.caller {
             Caller::Engine(e) => {
+                use uulan_core::engine::Path;
                 let (i, st) = (e.info(), e.stats());
-                self.adapt.ctrl.set_distance(st.rtt_min_us as u64);
+                rtt = st.rtt_min_us as u64;
+                if i.path != Path::Unknown {
+                    s.outside.store(i.path != Path::Lan, Relaxed);
+                }
                 self.route.look(Route { recovering: i.recovering, epoch: st.path_epoch, path: i.path })
             }
             Caller::Lan(_) => Turn::Same,
@@ -1532,15 +1630,18 @@ impl Control {
             Turn::Waiting => Vec::new(),
             Turn::New { better } => {
                 log(format!("another path to the viewer: {}", self.route.path.label()));
-                self.adapt.new_path(better, now)
+                self.adapt.new_path(better, s.outside.load(Relaxed), rtt, now)
             }
         };
         for act in acts {
             match act {
                 Action::Pace { old, new } => {
                     s.udp.set_pace_mbps(new as u64);
-                    log(format!("pace {old} -> {new} Mbit/s (large-frame loss)"));
-                    if let Some(t) = &self.tlog {
+                    let near = self.adapt.far().is_none();
+                    if near {
+                        log(format!("pace {old} -> {new} Mbit/s (large-frame loss)"));
+                    }
+                    if let Some(t) = self.tlog.as_ref().filter(|_| near) {
                         let sum = |f: fn(&TelemetryDelta) -> u32| deltas.iter().map(f).sum::<u32>();
                         t.event(
                             "pace_change",
@@ -1556,7 +1657,9 @@ impl Control {
                 Action::Rate(c) => {
                     self.regions.changed(&c);
                     reason = Some(c.reason);
-                    log(format!(
+                    // (Far away it goes up all the time, a little: see the line every 5 s.)
+                    if self.adapt.far().is_none() || c.reason != REASON_PROBE {
+                        log(format!(
                         "adapt [{}] rev={}: {} fps / {} kbps -> {} fps / {} kbps (net cap {} kbps)",
                         reason_name(c.reason),
                         c.revision,
@@ -1565,7 +1668,8 @@ impl Control {
                         c.new_fps,
                         c.new_kbps,
                         c.net_cap_kbps
-                    ));
+                        ));
+                    }
                     if let Some(t) = &self.tlog {
                         t.event("rate_change", telemetry_log::rate_change(&c));
                     }
@@ -1583,7 +1687,16 @@ impl Control {
                 }
             }
         }
+        let (rtt, loss) = self.adapt.far().unwrap_or_default();
+        let (pad, full) = self.adapt.pad();
+        s.udp.set_far(rtt, loss, pad, full, self.adapt.far_kbps());
+        // (The last one may well be on its way still.)
+        s.link.keyframe_gap_us.store(if full { 600_000 + rtt } else { 0 }, Relaxed);
         self.retarget(reason);
+        if self.adapt.starts_anew() {
+            s.link.last_keyframe_us.store(0, Relaxed);
+            s.link.request_keyframe();
+        }
         self.try_resize("window");
         if let Some(t) = &self.tlog {
             t.event("interval", self.interval_json(&v, &u, &deltas));
@@ -1631,8 +1744,11 @@ impl Control {
                 f.bytes as f64 * 8.0 / 5.0 / 1e6,
                 f.retx,
                 f.errors,
-                self.adapt.pace.mbps(),
+                self.adapt.pace_mbps(),
             );
+            if let Some((rtt, loss)) = self.adapt.far() {
+                line += &format!(" | far: {} ms, {:.1} % lost", rtt / 1000, loss * 100.0);
+            }
             if f.client {
                 line += &format!(
                     " | viewer p95 e2e {:.1} decode {:.1} present {:.1} ms",

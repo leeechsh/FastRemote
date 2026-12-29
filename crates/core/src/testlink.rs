@@ -3,7 +3,8 @@
 //!
 //! `UULAN_LINK=rtt=100,loss=2,mbit=20` puts every connection of a viewer through one. Keys (all
 //! optional): `rtt` ms, `loss` percent (each way), `burst` packets lost in a row on average,
-//! `mbit` the host's upload, `queue` ms its router holds before dropping, `jitter` ms.
+//! `mbit` the host's upload, `queue` ms its router holds before dropping, `jitter` ms, `low` what the
+//! upload falls to for 10 s in every 30 (mobile data).
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -22,11 +23,13 @@ pub struct Spec {
     pub mbit: f64,
     pub queue_ms: f64,
     pub jitter_ms: f64,
+    /// Mbit/s, 0: always `mbit`.
+    pub low: f64,
 }
 
 impl Default for Spec {
     fn default() -> Self {
-        Spec { rtt_ms: 0.0, loss: 0.0, burst: 1.0, mbit: 0.0, queue_ms: 150.0, jitter_ms: 0.0 }
+        Spec { rtt_ms: 0.0, loss: 0.0, burst: 1.0, mbit: 0.0, queue_ms: 150.0, jitter_ms: 0.0, low: 0.0 }
     }
 }
 
@@ -43,6 +46,7 @@ impl Spec {
                 "mbit" => spec.mbit = v,
                 "queue" => spec.queue_ms = v,
                 "jitter" => spec.jitter_ms = v,
+                "low" => spec.low = v,
                 _ => return None,
             }
         }
@@ -59,6 +63,7 @@ struct Way {
     spec: Spec,
     /// Whether `mbit` applies.
     narrow: bool,
+    began: Instant,
     free_at: Instant,
     last_out: Instant,
     losing: bool,
@@ -67,7 +72,7 @@ struct Way {
 
 impl Way {
     fn new(spec: Spec, narrow: bool, seed: u64) -> Way {
-        Way { spec, narrow, free_at: Instant::now(), last_out: Instant::now(), losing: false, rng: seed | 1 }
+        Way { spec, narrow, began: Instant::now(), free_at: Instant::now(), last_out: Instant::now(), losing: false, rng: seed | 1 }
     }
 
     fn random(&mut self) -> f64 {
@@ -94,7 +99,9 @@ impl Way {
             if !reliable && (start - now).as_secs_f64() * 1000.0 > self.spec.queue_ms {
                 return None;
             }
-            at = start + Duration::from_secs_f64(bytes as f64 * 8.0 / (self.spec.mbit * 1e6));
+            let low = self.spec.low > 0.0 && self.began.elapsed().as_secs() % 30 >= 20;
+            let mbit = if low { self.spec.low } else { self.spec.mbit };
+            at = start + Duration::from_secs_f64(bytes as f64 * 8.0 / (mbit * 1e6));
             self.free_at = at;
         }
         if !reliable && self.lost() {

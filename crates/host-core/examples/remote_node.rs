@@ -10,7 +10,8 @@
 //!                                            with APP_DIR it takes the login from there first, as
 //!                                            the Windows system host does
 //!   remote_node pair DIR NODE                reads the code from its input
-//!   remote_node view DIR NODE SECONDS [KBPS] one line a minute, then what it all came to
+//!   remote_node view DIR NODE SECONDS [KBPS] one line a minute, then what it all came to (after the
+//!                                            first 5 s; with NO_FILES set, it sends none before)
 //!   remote_node guess DIR NODE               six wrong passwords, then the right one
 //!   remote_node lan  DIR ADDR SECONDS [KBPS] the same over the local network
 //!
@@ -28,7 +29,10 @@ use uulan_core::proto::*;
 use uulan_core::remote::{self, PairStep};
 use uulan_host_core::*;
 
-const SIZE: (u32, u32) = (3840, 2160);
+/// The host's screen: 4K, or 1080p with FULL_HD set.
+fn screen() -> (u32, u32) {
+    if std::env::var_os("FULL_HD").is_some() { (1920, 1080) } else { (3840, 2160) }
+}
 const PASSWORD: &str = "test";
 
 fn main() {
@@ -169,7 +173,7 @@ impl Host for Fake {
         "Test host".into()
     }
     fn displays(&self) -> Vec<DisplayInfo> {
-        vec![DisplayInfo { id: 1, width: SIZE.0 as u16, height: SIZE.1 as u16, main: true, name: "Fake".into() }]
+        vec![DisplayInfo { id: 1, width: screen().0 as u16, height: screen().1 as u16, main: true, name: "Fake".into() }]
     }
     fn files(&self) -> Option<Arc<dyn Files>> {
         Some(Arc::new(Folder(self.dir.clone())))
@@ -201,7 +205,9 @@ struct FakeSession {
 }
 
 struct Rate {
-    info: VideoInfo,
+    info: Mutex<VideoInfo>,
+    /// The next frame's.
+    ids: AtomicU32,
     fps: AtomicU32,
     kbps: AtomicU32,
     key: AtomicBool,
@@ -217,16 +223,19 @@ impl HostSession for FakeSession {
         (1, "Fake".into())
     }
     fn start_video(&self, spec: VideoSpec, out: FrameOut) -> anyhow::Result<Arc<dyn Video>> {
-        let (fps, kbps) = (spec.rates)(SIZE, SIZE);
-        let info = VideoInfo { native: SIZE, base: SIZE, size: SIZE, hevc: spec.hevc, encoder: "fake".into(), ..Default::default() };
-        let v = Arc::new(Rate { info, fps: fps.into(), kbps: kbps.into(), key: true.into(), stop: false.into(), encoded: 0.into() });
+        let (fps, kbps) = (spec.rates)(screen(), screen());
+        let info = VideoInfo { native: screen(), base: screen(), size: screen(), hevc: spec.hevc, encoder: "fake".into(), ..Default::default() };
+        let v = Arc::new(Rate { info: Mutex::new(info), ids: 1.into(), fps: fps.into(), kbps: kbps.into(), key: true.into(), stop: false.into(), encoded: 0.into() });
         let (v2, link) = (v.clone(), self.link.clone());
         std::thread::spawn(move || {
             let mut next = Instant::now();
-            for id in 1u32.. {
-                if v2.stop.load(Relaxed) || link.stopped() {
-                    return;
+            while !v2.stop.load(Relaxed) && !link.stopped() {
+                // As the encoders do: no new picture while the last ones still wait to be sent.
+                if out.backlog_us() > udp::BACKLOG_HOLD_US {
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
                 }
+                let id = v2.ids.fetch_add(1, Relaxed);
                 let key = v2.key.swap(false, Relaxed) || id == 1;
                 let (fps, kbps) = (v2.fps.load(Relaxed).max(1), v2.kbps.load(Relaxed));
                 // Sizes go up and down around the rate, as an encoder's do; a keyframe is several times that.
@@ -273,16 +282,20 @@ impl Service for Sound {
 
 impl Video for Rate {
     fn info(&self) -> VideoInfo {
-        self.info.clone()
+        self.info.lock().unwrap().clone()
     }
     fn set_rate(&self, fps: u32, kbps: u32) {
         println!("RATE {fps} fps {kbps} kbit/s");
         self.fps.store(fps, Relaxed);
         self.kbps.store(kbps, Relaxed);
     }
-    fn resize(&self, _: (u32, u32), _: u32, _: u32, _: Box<dyn FnOnce(u32, bool) + Send>) -> anyhow::Result<()> {
-        println!("RESIZE asked");
-        anyhow::bail!("fixed size")
+    fn resize(&self, size: (u32, u32), fps: u32, kbps: u32, announce: Box<dyn FnOnce(u32, bool) + Send>) -> anyhow::Result<()> {
+        println!("RESIZE {}x{}", size.0, size.1);
+        self.info.lock().unwrap().size = size;
+        self.set_rate(fps, kbps);
+        announce(self.ids.load(Relaxed), false);
+        self.key.store(true, Relaxed);
+        Ok(())
     }
     fn request_keyframe(&self) {
         self.key.store(true, Relaxed);
@@ -374,7 +387,9 @@ fn view(addr: &str, dir: &std::path::Path, seconds: u64, kbps: u32) {
         Err(e) => return println!("NOT CONNECTED {e:#}"),
     };
     println!("CONNECTED {} ms", begin.elapsed().as_millis());
-    send_files(&c, dir);
+    if std::env::var_os("NO_FILES").is_none() {
+        send_files(&c, dir);
+    }
     c.signal_video_ready();
     let session = remote::live(c.info.token);
     let (begin, mut minute) = (Instant::now(), Instant::now());
@@ -383,6 +398,8 @@ fn view(addr: &str, dir: &std::path::Path, seconds: u64, kbps: u32) {
     let (mut all, mut shown) = (0u64, (0u64, 0u64, 0u64));
     let mut moved = Instant::now();
     let mut over = false;
+    // From 5 s on: how late frames were, how long the picture stood still in all, what was aimed at.
+    let (mut settled, mut stuck, mut aim, mut aims, mut first) = (BTreeMap::<u64, u64>::new(), Duration::ZERO, kbps, Vec::new(), None);
     let (mut way, mut frame_at, mut gap) = ("", Instant::now(), Duration::ZERO);
     while !over {
         over = begin.elapsed() >= Duration::from_secs(seconds);
@@ -402,12 +419,19 @@ fn view(addr: &str, dir: &std::path::Path, seconds: u64, kbps: u32) {
                 println!("NOTICE {text} at {} s", begin.elapsed().as_secs());
             }
             if let Event::StreamTargets { fps, kbps, .. } = &e {
+                aim = *kbps;
                 println!("TARGET {fps} fps {kbps} kbit/s at {} s", begin.elapsed().as_secs());
             }
         }
         if let Ok(f) = c.frames.recv_timeout(Duration::from_millis(4)) {
             frames += 1;
             all += 1;
+            first.get_or_insert(begin.elapsed());
+            let settling = begin.elapsed() < Duration::from_secs(5);
+            if !settling {
+                stuck += frame_at.elapsed().checked_sub(Duration::from_millis(100)).unwrap_or_default();
+                aims.push(aim as u64);
+            }
             if last != 0 {
                 gap = gap.max(frame_at.elapsed());
             }
@@ -418,6 +442,9 @@ fn view(addr: &str, dir: &std::path::Path, seconds: u64, kbps: u32) {
             last = f.id;
             if let Some(t) = f.capture_us {
                 *late.entry(f.assembled_us.saturating_sub(t) / 1000).or_default() += 1;
+                if !settling {
+                    *settled.entry(f.assembled_us.saturating_sub(t) / 1000).or_default() += 1;
+                }
             }
         }
         if minute.elapsed() >= Duration::from_secs(60) || over {
@@ -445,12 +472,22 @@ fn view(addr: &str, dir: &std::path::Path, seconds: u64, kbps: u32) {
             late.clear();
         }
     }
+    let n: u64 = settled.values().sum();
+    let share = |q: f64| {
+        let mut sum = 0;
+        settled.iter().find(|(_, c)| { sum += **c; sum as f64 > n as f64 * q }).map_or(0, |(ms, _)| *ms)
+    };
+    println!(
+        "PICTURE first after {} ms, {:.0} fps, late {} / {} / {} ms, stuck {} ms, aim {:.1} Mbit/s",
+        first.unwrap_or_default().as_millis(), n as f64 / (seconds as f64 - 5.0).max(1.0), share(0.5), share(0.95), share(0.99),
+        stuck.as_millis(), aims.iter().sum::<u64>() as f64 / 1000.0 / aims.len().max(1) as f64
+    );
     println!("AUDIO lost {} dropouts {}", c.audio.lost.load(Relaxed), c.audio.dropouts.load(Relaxed));
     println!("DONE {all} frames in {seconds} s, last {last}, longest without one {} ms", gap.as_millis());
 }
 
 fn net_unit(whole: u32) -> usize {
-    if whole as usize >= ENGINE_PAYLOAD + 24 { ENGINE_PAYLOAD } else { ENGINE_SMALL_PAYLOAD }
+    if whole as usize >= ENGINE_PAYLOAD + 30 { ENGINE_PAYLOAD } else { ENGINE_SMALL_PAYLOAD }
 }
 
 /// A file over a connection of its own, twice: the second needs a new one.

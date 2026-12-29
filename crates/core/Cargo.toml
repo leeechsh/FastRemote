@@ -32,6 +32,8 @@ getrandom = "0.2"
 # Encrypted sessions (secure): the password exchange, then AES-GCM and the keys for it.
 spake2 = "0.4"
 ring = "0.17"
+# Sound for far viewers (opus).
+opus-pure = "0.2.7"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

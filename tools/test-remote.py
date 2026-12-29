@@ -10,7 +10,8 @@ gateway, the relay site and the network that is cut here.
 The cases run at the same time, or only those that contain CASE. Everything
 stays on 127.0.0.1 and needs no privileges.
 """
-import json, os, re, shutil, ssl, subprocess, sys, tempfile, threading, time
+import json, os, random, re, shutil, socket, ssl, subprocess, sys, tempfile, threading, time
+from collections import deque
 from pathlib import Path
 
 if len(sys.argv) < 3:
@@ -20,7 +21,7 @@ if not ssl.HAS_TLSv1_3:
 WIRE = Path(__file__).resolve().parent.parent / "fastwire"
 ENGINE, NODE = (Path(a).resolve() for a in sys.argv[1:3])
 sys.path.insert(0, str(WIRE / "tests"))
-from e2e import Between, TOKEN, alpha, bravo  # noqa: E402
+from e2e import Between, TOKEN, alpha, bravo, without_direct  # noqa: E402
 from gateway import Gateway, Probes, certificate  # noqa: E402
 from relay_site import Site  # noqa: E402
 
@@ -31,16 +32,67 @@ class Bad(Exception):
     pass
 
 
+class Slow(Between):
+    """Once `link` is set, (round trip in ms, % lost, Mbit/s), UDP between the two goes over one like that."""
+    link = None
+
+    def edit(self, sub, body):
+        if self.bench.gateway.live[body["id"]][3]:
+            return None  # no TCP
+        without_direct(sub, body)
+        if sub == 1:
+            here, there = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2))
+            for s in (here, there):
+                s.bind(("127.0.0.1", 0))
+            real = {here: None, there: body["coneNatPort"]}
+            self.pairs[body["id"]] = here, there, real
+            for a, b in ((here, there), (there, here)):
+                threading.Thread(target=self.carry, args=(a, b, real), daemon=True).start()
+            body["coneNatPort"] = here.getsockname()[1]
+        elif body.get("coneNatPort") and body["id"] in self.pairs:
+            here, there, real = self.pairs[body["id"]]
+            real[here] = body["coneNatPort"]
+            body["coneNatPort"] = there.getsockname()[1]
+        return body
+
+    def carry(self, a, b, real):
+        way, there = deque(), threading.Semaphore(0)
+
+        def deliver():
+            while True:
+                there.acquire()
+                at, data = way.popleft()
+                time.sleep(max(0, at - time.monotonic()))
+                if real[b]:
+                    b.sendto(data, ("127.0.0.1", real[b]))
+        threading.Thread(target=deliver, daemon=True).start()
+        free = 0
+        while True:
+            data, _ = a.recvfrom(4096)
+            now = at = time.monotonic()
+            if self.link:
+                rtt, lost, mbit = self.link
+                start = max(now, free)
+                if start - now > .15:
+                    continue  # a router holds that much
+                free = start + (len(data) + 28) * 8 / (mbit * 1e6)
+                if random.random() * 100 < lost:
+                    continue
+                at = free + rtt / 2000
+            way.append((at, data))
+            there.release()
+
+
 class Pair:
     """alpha controls bravo. Their packets go through `net`."""
 
-    def __init__(self, d, direct=True, sites=0):
+    def __init__(self, d, direct=True, sites=0, net=Between):
         self.d, self.processes = d, {}
         d.mkdir()
         self.key, self.cert = certificate(d, OPENSSL)
         self.gateway = Gateway(self.key, self.cert, TOKEN)
         self.sites = self.gateway.sites = [Site(self.key, self.cert) for _ in range(sites)]
-        self.net = Between(self)
+        self.net = net(self)
         self.net.direct = direct
         for name in (alpha, bravo):
             folder = d / f"login-{name}"
@@ -185,6 +237,21 @@ def to_direct(p):
     return f"longest gap {p.done(1500)} ms"
 
 
+def slow(p):
+    """More is asked for than the path carries, and some gets lost."""
+    p.host(FULL_HD="1")
+    p.pair()
+    p.net.link = 60, 1, 10
+    p.view(25, NO_FILES="1")
+    p.done(1000)
+    said = p.until("view", r"^PICTURE first after \d+ ms, (\d+) fps, late \d+ / (\d+) / \d+ ms, stuck (\d+) ms.*", 1)
+    fps, late, stuck = map(int, said.groups())
+    # (A frame that has to be asked for again comes after more than 100 ms.)
+    if fps < 28 or late > 130 or stuck > 1000:
+        raise Bad(said[0])
+    return said[0]
+
+
 def lost(p):
     p.host()
     p.pair()
@@ -232,6 +299,7 @@ CASES = {
     "the same through another process's engine": (proxied, {}),
     "from a direct path to the relay": (to_relay, dict(sites=1)),
     "from the relay to a direct path": (to_direct, dict(direct=False, sites=1)),
+    "a slow path that loses packets": (slow, dict(net=Slow)),
     "the network fails for good": (lost, {}),
     "guessing the password": (guessing, {}),
     "the other device is offline": (refused("不在线"), {}),
