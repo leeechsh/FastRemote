@@ -34,13 +34,12 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # The engine of remote connections: libfastp2p, built from this commit of leeechsh/FastWire.
-  # Change it to take another engine.
-  FASTWIRE_COMMIT: b7c8d9cb15ce394926c126d424f6681800c4c4a4
 
 jobs:
-  # Built as FastWire's own workflow builds it: both Mac targets on the Intel image (clang cross-compiles
-  # to arm64), Windows with MinGW on Linux. FastRemote carries the gateway's CA itself.
+  # The engine of remote connections: libfastp2p, built from the fastwire submodule (move the
+  # submodule to take another engine). Built as FastWire's own workflow builds it: both Mac targets
+  # on the Intel image (clang cross-compiles to arm64), Windows with MinGW on Linux. FastRemote
+  # carries the gateway's CA itself.
   engine:
     name: Engine (${{ matrix.target }})
     strategy:
@@ -55,9 +54,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: leeechsh/FastWire
-          ref: ${{ env.FASTWIRE_COMMIT }}
-          path: fastwire
+          submodules: true
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"

@@ -3,19 +3,22 @@
 (crates/host-core/examples/remote_node.rs) with the real engine, on this computer.
 
     cargo build -p uulan-host-core --example remote_node
-    tools/test-remote.py FASTWIRE ENGINE target/debug/examples/remote_node [CASE]
+    tools/test-remote.py ENGINE target/debug/examples/remote_node [CASE]
 
-FASTWIRE: a checkout of leeechsh/FastWire, whose tests have the gateway, the
-relay site and the network that is cut here. ENGINE: libfastp2p built from it.
+ENGINE: libfastp2p built from the fastwire submodule, whose tests have the
+gateway, the relay site and the network that is cut here.
 The cases run at the same time, or only those that contain CASE. Everything
 stays on 127.0.0.1 and needs no privileges.
 """
-import json, os, re, shutil, subprocess, sys, tempfile, threading, time
+import json, os, re, shutil, ssl, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
-if len(sys.argv) < 4:
+if len(sys.argv) < 3:
     raise SystemExit(__doc__)
-WIRE, ENGINE, NODE = (Path(a).resolve() for a in sys.argv[1:4])
+if not ssl.HAS_TLSv1_3:
+    raise SystemExit("this Python has no TLS 1.3, which the relay site needs: use another one")
+WIRE = Path(__file__).resolve().parent.parent / "fastwire"
+ENGINE, NODE = (Path(a).resolve() for a in sys.argv[1:3])
 sys.path.insert(0, str(WIRE / "tests"))
 from e2e import Between, TOKEN, alpha, bravo  # noqa: E402
 from gateway import Gateway, Probes, certificate  # noqa: E402
@@ -245,7 +248,7 @@ def main():
                 if p:
                     p.end()
         threads = [threading.Thread(target=one, args=(i, what, *c)) for i, (what, c) in enumerate(CASES.items())
-                   if "".join(sys.argv[4:5]) in what]
+                   if "".join(sys.argv[3:4]) in what]
         for t in threads:
             t.start()
             time.sleep(.3)

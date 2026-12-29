@@ -14,6 +14,9 @@
   （协议、解码、声音、重连）在 `host/Sources/UulanAppleCore`。
 - `mobile`：手机和平板的控制端，`mobile/android`（Kotlin）和 `mobile/ios`（SwiftUI）。
 - `installer`：Windows 安装包（NSIS）。
+- `fastwire`：经 FastPeer 连接用的网络引擎，git 子模块（[FastWire](https://github.com/leeechsh/FastWire)）。CI 用它编出
+  `libfastp2p`，和程序一起打包，运行时加载；只编译程序本身不需要它。取源码：`git submodule update --init`。
+  换引擎就是移动这个子模块。
 
 协议见 [PROTOCOL.md](../PROTOCOL.md)，会话窗口的界面约定见 [UI_SPEC.md](../UI_SPEC.md)。
 
@@ -85,15 +88,15 @@ CI 用仓库 Secrets `ANDROID_KEYSTORE`（jks 的 base64）、`ANDROID_KEYSTORE_
 cargo test --workspace
 ```
 
-**经 FastPeer 连接的测试**（只用本机地址，约 50 秒；需要 Python 3.7 以上带 TLS 1.3、openssl，以及一份
-[FastWire](https://github.com/leeechsh/FastWire) 源码和用它编译的 `libfastp2p`，版本见 `build.yml` 的 `FASTWIRE_COMMIT`）：
+**经 FastPeer 连接的测试**（只用本机地址，约 50 秒；需要 Python 3.7 以上带 TLS 1.3（macOS 自带的不带，要另装）、openssl，以及用子模块
+`fastwire` 编译的 `libfastp2p`，编法见 [FastWire](https://github.com/leeechsh/FastWire) 的说明）：
 
 ```bash
 cargo build -p uulan-host-core --example remote_node
 ```
 
 ```bash
-tools/test-remote.py ../FastWire /path/to/libfastp2p.dylib target/debug/examples/remote_node
+tools/test-remote.py /path/to/libfastp2p.dylib target/debug/examples/remote_node
 ```
 
 两台测试设备配对、传画面和文件，期间切断或更换网络：直连、中继、断网后恢复、直连与中继互换、彻底断网，
