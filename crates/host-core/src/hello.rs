@@ -167,6 +167,9 @@ pub struct HelloAck {
     pub stream: Option<u32>,
     /// This computer's `uulan_core::device::id()`: the viewer knows it by that, not its address.
     pub device_id: String,
+    /// Its addresses on private networks that reach beyond the LAN: where the viewer looks for it
+    /// when it isn't here.
+    pub far: Vec<std::net::Ipv4Addr>,
 }
 
 impl HelloAck {
@@ -188,7 +191,10 @@ impl HelloAck {
         if let Some(s) = self.stream {
             w.u32(s);
         }
-        w.str8(&self.device_id);
+        w.str8(&self.device_id).u8(self.far.len() as u8);
+        for a in &self.far {
+            w.bytes(&a.octets());
+        }
         w.0
     }
 }

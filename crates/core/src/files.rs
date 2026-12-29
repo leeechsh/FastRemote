@@ -26,6 +26,7 @@
 
 use crate::link::Stream;
 use crate::net::{now_us, read_msg, write_msg};
+use crate::wire::{MsgIn, MsgOut};
 use crate::proto::*;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -459,7 +460,7 @@ pub enum PasteStart {
 }
 
 struct Inner {
-    w: Mutex<Stream>,
+    w: Mutex<MsgOut>,
     /// The same connection, to shut it down without waiting for a write in progress.
     sock: Stream,
     out: Mutex<Outbox>,
@@ -492,8 +493,7 @@ struct Inner {
 
 impl Inner {
     fn send(&self, ty: u8, payload: &[u8]) -> bool {
-        let mut s = self.w.lock().unwrap();
-        write_msg(&mut *s, ty, payload).is_ok()
+        self.w.lock().unwrap().send(ty, payload).is_ok()
     }
 
     /// Sends from a thread that must not wait for the socket (the receive loop, a UI thread):
@@ -645,36 +645,56 @@ impl Inner {
 /// fills a gigabit link whose round trip is under 2 ms.
 const FILE_SNDBUF: usize = 256 << 10;
 
+fn plain_ends(s: Stream) -> io::Result<(MsgOut, MsgIn)> {
+    Ok((MsgOut::new(s.try_clone()?, None), MsgIn::new(s, None)))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn ends(s: Stream, keys: Option<(crate::secure::Sealer, crate::secure::Opener)>) -> io::Result<(MsgOut, MsgIn)> {
+    let (seal, open) = keys.unzip();
+    Ok((MsgOut::new(s.try_clone()?, seal), MsgIn::new(s, open)))
+}
+
 #[derive(Clone)]
 pub struct FileLink(Arc<Inner>);
 
 impl FileLink {
-    /// Viewer side: opens the file connection for the session with `token`.
+    #[cfg(target_arch = "wasm32")]
+    pub fn connect(_addr: SocketAddr, _token: u32, _dest: DestFn, _ev: EventFn) -> anyhow::Result<FileLink> {
+        anyhow::bail!("no sockets in a browser: files_carried")
+    }
+
+    /// Viewer side: opens the file connection for the session with `token`, encrypted if that is.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn connect(addr: SocketAddr, token: u32, dest: DestFn, ev: EventFn) -> anyhow::Result<FileLink> {
         use anyhow::{bail, Context};
         // A session through FastPeer has no address: the connection is one more channel of it.
-        #[cfg(not(target_arch = "wasm32"))]
-        let engine = addr.ip().is_unspecified().then(|| crate::remote::file_stream(token));
-        #[cfg(target_arch = "wasm32")]
-        let engine: Option<Option<Stream>> = None;
-        let mut s: Stream = match engine {
-            Some(s) => s.context("会话已结束")?.into(),
-            None => {
-                let s = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).context("无法连接被控端")?;
-                let _ = s.set_nodelay(true);
-                s.into()
-            }
+        let mut s: Stream = if addr.ip().is_unspecified() {
+            crate::remote::file_stream(token).context("会话已结束")?.into()
+        } else {
+            let s = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).context("无法连接被控端")?;
+            let _ = s.set_nodelay(true);
+            s.into()
         };
-        write_msg(&mut s, FILE_HELLO, &token.to_le_bytes())?;
+        let sealed = crate::secure::session_keys(token).map(|k| (k.file_hello(token), k));
+        match &sealed {
+            Some(((hello, _), _)) => write_msg(&mut s, FILE_HELLO, hello)?,
+            None => write_msg(&mut s, FILE_HELLO, &token.to_le_bytes())?,
+        }
         s.set_read_timeout(Some(Duration::from_secs(5)))?;
-        match read_msg(&mut s) {
-            Ok((FILE_HELLO, b)) if b.first() == Some(&0) => {}
+        let theirs = match read_msg(&mut s) {
+            Ok((FILE_HELLO, b)) if b.first() == Some(&0) => crate::secure::FileNonce::read(&b[1..]),
             Ok((FILE_HELLO, b)) if b.first() == Some(&2) => bail!("这个被控端（命令行版）不支持文件传输"),
             Ok((FILE_HELLO, _)) => bail!("被控端拒绝了文件连接（会话已结束？）"),
             _ => bail!("被控端版本较旧，不支持文件传输，请更新它"),
-        }
+        };
         s.set_read_timeout(None)?;
-        Ok(Self::start(s, dest, ev)?)
+        let ends = match (sealed, theirs) {
+            (None, _) => ends(s, None)?,
+            (Some(((_, mine), k)), Some(theirs)) => ends(s, Some(k.files(&mine, &theirs, crate::secure::Side::Viewer)))?,
+            (Some(_), None) => bail!("被控端没有加密文件连接"),
+        };
+        Ok(Self::start(ends, dest, ev)?)
     }
 
     /// Host side: reads the FILE_HELLO body (the first message, already read by the caller's
@@ -690,7 +710,25 @@ impl FileLink {
             let _ = tcp.set_nodelay(true);
         }
         write_msg(&mut s, FILE_HELLO, &[0])?;
-        Ok(Self::start(s, dest, ev)?)
+        Ok(Self::start(plain_ends(s)?, dest, ev)?)
+    }
+
+    /// The same for an encrypted session; `viewer`: from `Keys::check_file_hello`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn accept_sealed(
+        mut s: Stream,
+        keys: &crate::secure::Keys,
+        viewer: &crate::secure::FileNonce,
+        dest: DestFn,
+        ev: EventFn,
+    ) -> anyhow::Result<FileLink> {
+        if let Some(tcp) = s.tcp() {
+            let _ = tcp.set_nodelay(true);
+        }
+        let mine = crate::secure::FileNonce::new();
+        write_msg(&mut s, FILE_HELLO, &[&[0][..], &mine.0].concat())?;
+        let keys = keys.files(viewer, &mine, crate::secure::Side::Host);
+        Ok(Self::start(ends(s, Some(keys))?, dest, ev)?)
     }
 
     /// Host side: the token did not match the current session.
@@ -700,7 +738,7 @@ impl FileLink {
         let _ = s.shutdown(Shutdown::Both);
     }
 
-    fn start(s: Stream, dest: DestFn, ev: EventFn) -> io::Result<FileLink> {
+    fn start((out, rd): (MsgOut, MsgIn), dest: DestFn, ev: EventFn) -> io::Result<FileLink> {
         // A copied picture moves like a file, but as part of copy-paste: nothing to show for it.
         let ev: EventFn = Arc::new(move |e: FileEvent| {
             if !e.is_clip_image() {
@@ -709,12 +747,12 @@ impl FileLink {
         });
         // Both ends send (files go both ways), so both cap what is on its way.
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(tcp) = s.tcp() {
+        if let Some(tcp) = out.sock().tcp() {
             let _ = socket2::SockRef::from(tcp).set_send_buffer_size(FILE_SNDBUF);
         }
-        let (rd, sock) = (s.try_clone()?, s.try_clone()?);
+        let sock = out.sock().try_clone()?;
         let inner = Arc::new(Inner {
-            w: Mutex::new(s),
+            w: Mutex::new(out),
             sock,
             out: Mutex::new(Outbox { jobs: VecDeque::new(), next_id: 0, open: true }),
             out_cv: Condvar::new(),
@@ -1419,11 +1457,11 @@ fn fetched(link: &Inner, purpose: Purpose, r: Result<Vec<PathBuf>, String>) {
     }
 }
 
-fn recv_loop(link: &Arc<Inner>, mut rd: Stream, dest: DestFn, ev: EventFn) {
+fn recv_loop(link: &Arc<Inner>, mut rd: MsgIn, dest: DestFn, ev: EventFn) {
     let mut inc: Option<Incoming> = None;
     let mut stream: Option<StreamIn> = None;
     let why = loop {
-        let (ty, body) = match read_msg(&mut rd) {
+        let (ty, body) = match rd.recv() {
             Ok(m) => m,
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break "closed by the other side".into(),
             Err(e) => break e.to_string(),
@@ -1687,7 +1725,7 @@ fn recv_loop(link: &Arc<Inner>, mut rd: Stream, dest: DestFn, ev: EventFn) {
     link.shut();
     link.fail_wants();
     link.receiving.store(0, Relaxed);
-    let _ = rd.shutdown(Shutdown::Both);
+    rd.shutdown(Shutdown::Both);
     // Staged files go with the link (the session): they were only there to be pasted.
     for d in link.staged.lock().unwrap().drain(..) {
         let _ = fs::remove_dir_all(d);

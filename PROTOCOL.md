@@ -7,6 +7,34 @@
 - UDP 走视频、音频、鼠标移动、NACK、时钟同步。
 - v2 和 v1 不兼容：版本不一致时 HelloAck 返回 status=2。
 
+## 加密
+
+局域网里，每条连接的第一条消息是 `0x2C Secure`，两端各发一次：`u8 version(=1)`，再是 SPAKE2（Ed25519）的一半，用密码算。
+两边由此得到同一个密钥，密码本身不上线路；冒充被控端的人也只能一次连接猜一个密码。
+
+```
+控制端                                 被控端
+Secure                          →
+                                ←      Secure
+Hello（加密，密码留空）          →      解得开 = 密码对
+                                ←      HelloAck（加密）
+```
+
+- 之后全部加密：AES-256-GCM，每条连接、每个方向各有自己的密钥（HKDF-SHA256，绑定双方的 Secure 消息）。
+- TCP：帧头 `u32 len` 不变，后面的 type + payload 整个加密，末尾 16 字节校验。按顺序编号，少一条、多一条、换了顺序都解不开。
+- UDP：公共头 8 字节照旧（一起校验），接着 u64 编号、密文、16 字节校验，每包多 24 字节。收过的编号不再收。
+- 文件连接：FILE_HELLO 的 token 后面再跟 16 字节随机数和用会话密钥算的证明，之后同样加密。
+- 拒绝连接的 HelloAck（status ≠ 0）可以不加密。
+- 兼容：旧被控端收到 Secure 会关闭连接，控制端再连一次、直接发不加密的 Hello；这台电脑以前加密过，或者地址是公网地址，
+  就不连。旧控制端直接发 Hello，被控端照常接受，但不接受来自公网地址的。
+- FastPeer 会话不走这一套：引擎已经端到端加密，并核对了对方的设备公钥。控制端在会话里直接发 Hello，被控端不接受其中的 Secure。
+- 猜密码：同一个地址错 5 次后，每次要等 10 秒，之后每次翻倍，最多 10 分钟；所有公网地址加起来一小时最多 20 次，
+  局域网里所有地址加起来最多 60 次。输对过密码的地址不受总数限制，别人猜密码不会把它挡在外面。
+  FastPeer 设备按设备公钥各自计算，等待时间相同，不计入总数，也不受总数限制。
+- 网页控制端到网页网关是 HTTPS。网关和被控端之间是不加密的 Hello：网关在被控端那台电脑上时不出本机；经它控制局域网里
+  另一台电脑时，这一段是明文。
+- 实现：`crates/core/src/secure.rs`、`crates/host-core/src/guess.rs`。
+
 ## TCP 帧
 
 ```
@@ -18,7 +46,7 @@ u8  type
 | type | 方向 | 内容 |
 |---|---|---|
 | 0x01 Hello | C→H | u16 version(=2), u16 width, u16 height（0×0 = 原生分辨率）, u16 fps, u32 bitrate_kbps, u8 codec(0=H264,1=HEVC,2=都行、优先 HEVC：控制端选了「自动」且画面不大时发，被控端编 HEVC 更慢才用 H.264；旧被控端当成 0), u8 flags, u32 display_id（0 = 主显示器）, u16 pw_len, pw(utf8)，可选尾部：u16 viewport_w, u16 viewport_h（原地重连时窗口画面区的物理像素，被控端直接按这个大小开流；0×0 = 没有；旧端忽略），再可选 u16 screen_w, u16 screen_h, u16 screen_scale（控制端显示会话那块屏的像素和缩放百分比，100 = 1 倍；Mac 控制端报系统实际渲染的尺寸，缩放成「2304×1296」的 4K 屏是 4608×2592、200%；被控端自己没有可用显示器时按它建一块虚拟屏（Mac；Windows 要装系统服务），流就是这块虚拟屏的尺寸，不受请求的 width、height 限制；旧端忽略），再可选 u32 stream（视频流能力：bit3 (`CAP_REGIONS`) 局部更新（用 codec 选的编码），bit4 (`CAP_TIERS`) 七档图集，bit5 (`CAP_DUAL_ATLAS`) 同帧双图集，bit9 (`CAP_444`) 4:4:4 画布和全色度图集，bit10 (`CAP_H264_TOO`) codec = 1 是「自动」选的，被控端发不了 HEVC 的局部更新时可以改用 H.264 发（答复里的 codec 就是 0；这一位不会出现在答复里，旧被控端忽略），bit11 (`HELLO_RESUME_PRIVACY`) 原地重连，上一个会话里开着的隐私屏 / 熄屏 / 超级屏接着用，见 0x20（和视频流无关，不要局部更新时也可以单独带；不会出现在答复里，旧被控端忽略），bit14 (`CAP_SHARP_POINTER`) 指针图要原样清晰的（网页控制端用：手机上画面比收到的大；可以单独要，不会出现在答复里，旧被控端忽略）；bit5、bit9 都需同时协商 bit3、bit4；bit6..8 没有发布过，不用；带它时前面两段可选尾部也要写上，没有就填 0；旧被控端忽略），再可选 u8 会话种类（1 = 副屏）, str8 控制端设备名, str8 控制端设备 ID（见「副屏」；带它时前面三段也要写上；没有 = 远程控制。被控端没有 `CAP_SECOND_SCREEN` 时控制端收到 HelloAck 就断开，不会变成远程控制） |
-| 0x02 HelloAck | H→C | u8 status(0 ok,1 密码错,2 版本不符,3 无法开始采集（或「允许被控」关着、Hello 格式不对）,4 Windows 被控端正在锁屏 / 登录界面 / UAC 授权窗口，且没装系统服务所以采集不到)；status≠0 时后面可跟 UTF-8 原因（写给控制端用户看的整句话，控制端原样显示；旧被控端不带，旧控制端忽略）。成功时接着：u32 token, u16 udp_port, u16 width, u16 height, u16 fps, u32 bitrate_kbps, u8 codec, u8 granted_flags, u32 display_id, 显示器列表, str8 host_name, u8 os, u32 caps（被控端能力位，见 proto.rs `CAP_*`；bit10 `CAP_HEVC_REGIONS` 能发 HEVC 的局部更新，bit11 `CAP_REGIONS_ANY_CODEC` 不论编码都能发，两位一起带：旧控制端只认 bit10；bit12 `CAP_SECOND_SCREEN` 能接副屏），再可选 u32 stream（Hello 带了 stream 才有：被控端同意的视频流能力。被控端能发这种编码的局部更新（上面两位）时才同意；旧被控端只同意 HEVC，对 H.264 答 0；Hello 带了 `F_CHROMA_444` 时还要求 bit4、bit9，否则不同意，退回整幅的 4:4:4；整幅 4:4:4 只有 HEVC，H.264 的 4:4:4 只能随局部更新），再 str8 设备 ID（见「设备发现」；旧被控端不带） |
+| 0x02 HelloAck | H→C | u8 status(0 ok,1 密码错,2 版本不符,3 无法开始采集（或「允许被控」关着、Hello 格式不对）,4 Windows 被控端正在锁屏 / 登录界面 / UAC 授权窗口，且没装系统服务所以采集不到)；status≠0 时后面可跟 UTF-8 原因（写给控制端用户看的整句话，控制端原样显示；旧被控端不带，旧控制端忽略）。成功时接着：u32 token, u16 udp_port, u16 width, u16 height, u16 fps, u32 bitrate_kbps, u8 codec, u8 granted_flags, u32 display_id, 显示器列表, str8 host_name, u8 os, u32 caps（被控端能力位，见 proto.rs `CAP_*`；bit10 `CAP_HEVC_REGIONS` 能发 HEVC 的局部更新，bit11 `CAP_REGIONS_ANY_CODEC` 不论编码都能发，两位一起带：旧控制端只认 bit10；bit12 `CAP_SECOND_SCREEN` 能接副屏），再可选 u32 stream（Hello 带了 stream 才有：被控端同意的视频流能力。被控端能发这种编码的局部更新（上面两位）时才同意；旧被控端只同意 HEVC，对 H.264 答 0；Hello 带了 `F_CHROMA_444` 时还要求 bit4、bit9，否则不同意，退回整幅的 4:4:4；整幅 4:4:4 只有 HEVC，H.264 的 4:4:4 只能随局部更新），再 str8 设备 ID（见「设备发现」；旧被控端不带），再 u8 个数 + 每个 4 字节 IPv4：被控端在虚拟局域网（100.64.0.0/10）里的地址，控制端记下它，按这个地址连也认得是同一台电脑 |
 | 0x03 Key | C→H | u16 scancode（PC Set-1，扩展键高字节 0xE0，如 0xE04B=←）, u8 flags(bit0=按下, bit1=自动重复) |
 | 0x04 MouseButton | C→H | u8 button(0左 1右 2中 3X1 4X2), u8 flags(bit0=按下, bit1=在当前位置按，忽略 x/y——游戏模式), u16 x, u16 y（0..65535 归一化） |
 | 0x05 Scroll | C→H | i16 dx, i16 dy（单位 1/120 格，dy>0 向上）, u8 flags（bit0=连续滚动：触控板、触摸屏手指拖动、控制端已经平滑过的滚轮，不是一格一格的鼠标滚轮。Mac 被控端给这种滚动打上 Mos 自己的"已平滑"标记，Mos 不再二次平滑放大；滚轮格照常交给 Mos。bit1=手指已离开触控板、靠惯性继续的那一段，和 bit0 一起带。Windows 被控端上指针下面是游戏时，连续滚动攒够一格才发一格、不要惯性：游戏大多按滚轮消息的条数算，每一小步都会当成一整格。旧控制端不带这个字节，按滚轮处理；旧被控端忽略它） |
@@ -36,8 +64,9 @@ u8  type
 | 0x24 HostError | H→C | u8 flags（bit0=重连可能有用）+ UTF-8 原因：被控端因为自己这边出了问题（抓屏 / 编码中途失败、Mac 上停止了屏幕共享、很久收不到控制端数据）要结束会话，关闭连接前先发这条；控制端显示原因，bit0 为 1 时先自动重连一次。旧控制端忽略，只看到连接关闭 |
 | 0x25 PrivacyImage | C→H | 控制端下发给被控端的隐私屏图片（分片发送，每片最多 256 KiB）：`u32 total_len, u32 offset, bytes chunk`。`total_len=0` 表示清除图片、恢复黑屏；支持 PNG / JPEG / BMP / GIF / TIFF（最大 64 MiB）。颜色按 sRGB 算：别的颜色空间（手机照片常是 Display P3）由控制端换算好再发，Windows 被控端不看图片自带的 ICC 配置。被控端仅保存在当前会话内存中，隐私屏已开启时立即热更新画面；旧版被控端忽略 |
 | 0x26 Chroma | H→C | `u8 mode`（0=4:2:0，1=4:4:4）：被控端在会话中途因转换或编码器回退改变色彩采样时通知控制端同步刷新状态并提示用户；旧控制端忽略 |
-| 0x27 SmallPackets | C→H | u8 1=从下一帧起视频改用小包（每片 1176 字节，UDP 载荷不超过 1200 字节，能过 MTU 1280 的线路，帧头 flags bit1 标明），0=恢复 1376 字节。已经发出的帧保持原来的分片，补发照旧。旧被控端忽略 |
+| 0x27 SmallPackets | C→H | u8 1=从下一帧起视频改用小包（每片 1176 字节，UDP 载荷不超过 1200 字节（加密时 1224），能过 MTU 1280 的线路，帧头 flags bit1 标明），0=恢复 1376 字节。已经发出的帧保持原来的分片，补发照旧。旧被控端忽略 |
 | 0x28 SecondScreen | 双向 | 只在副屏会话里。H→C：u8 副屏在主屏幕的哪边（1 右 2 左 3 上 4 下；0 = 主电脑自己没有显示器），HelloAck 之后和每次移动之后发。C→H：u8 挪到哪边；0 = 使用者结束了副屏，主电脑马上收走这块屏幕，不为重连保留 |
+| 0x2C Secure | 双向 | u8 version(=1), 33 字节 SPAKE2 的一半。每条加密连接的第一条消息，见「加密」；旧被控端收到就关闭连接 |
 
 Hello flags / granted_flags：bit0 光标画进视频（被控端授予时把鼠标指针画进画面、不再发 CursorShape，控制端隐藏自己的指针；没授予的旧版被控端照常发 CursorShape，控制端照常画），bit1 声音，bit2 剪贴板，bit3 (`0x08`, `F_TELEMETRY`) 分阶段延迟遥测与自适应流控，bit4 (`0x10`, `F_FILE_CLIP`) 复制粘贴文件（要同时开了 bit2，且被控端能接文件连接），bit5 (`0x20`, `F_FILE_BROWSE`) 浏览被控端的文件并下载（被控端能接文件连接时给），bit6 (`0x40`, `F_FILE_CLIP_BIDIR`) 双向按需虚拟文件剪贴板（要同时开了 bit2 和 bit4，控制端不再拦截粘贴键，双方对称通告与按需拉取），bit7 (`0x80`, `F_CHROMA_444`) 可选 4:4:4 清晰文字模式（需要双方硬件编解码支持；被控端不支持时不在 granted_flags 授予，自动回退 4:2:0）。granted_flags 是被控端实际开启的功能（向后兼容旧端：旧端忽略未知 bit）。
 
@@ -51,8 +80,8 @@ Hello flags / granted_flags：bit0 光标画进视频（被控端授予时把鼠
 
 | type | 方向 | 内容 |
 |---|---|---|
-| 0x40 FILE_HELLO | C→H | u32 token（HelloAck 里的会话 token；连接必须来自当前会话的控制端 IP） |
-| 0x40 FILE_HELLO | H→C | u8 status（0 ok，1 没有这个会话，2 这个被控端不支持文件传输） |
+| 0x40 FILE_HELLO | C→H | u32 token（HelloAck 里的会话 token；连接必须来自当前会话的控制端 IP）；加密的会话再跟 16 字节随机数和 32 字节证明，每个只能用一次，不看 IP |
+| 0x40 FILE_HELLO | H→C | u8 status（0 ok，1 没有这个会话，2 这个被控端不支持文件传输）；加密的会话 status = 0 时再跟 16 字节随机数 |
 | 0x41 FILE_BATCH | 双向 | u32 batch_id, u32 文件数, u64 总字节数, str8 标签（给人看的，如「照片」（37 个文件）），可选尾部：u8 用途（0 存进下载文件夹，FILE_FETCH 要的批次后跟 u32 req，1 粘贴：C→H 兼容旧端，2 取回：双向，后跟 u32 req，3 单个文件的流：双向，后跟 u32 req；没有尾部 = 0） |
 | 0x42 FILE_BEGIN | 双向 | u8 kind（0 文件，1 文件夹）, u64 大小, u16 长度 + UTF-8 相对路径（`/` 分隔，第一段是顶层项目名） |
 | 0x43 FILE_DATA | 双向 | 当前文件的原始字节，每条 ≤ 256 KiB |
@@ -126,7 +155,7 @@ Hello flags / granted_flags：bit0 光标画进视频（被控端授予时把鼠
 
 ## UDP 媒体包（PORT+1）
 
-公共头 8 字节：`u16 magic(0x4C53) | u8 type | u8 flags | u32 token`。token 来自 HelloAck，被控端只接受 TCP 已认证那台机器的 IP。
+公共头 8 字节：`u16 magic(0x4C53) | u8 type | u8 flags | u32 token`。token 来自 HelloAck，不加密时被控端只接受 TCP 已认证那台机器的 IP；加密时看解不解得开，中途换了地址或端口也跟着换。
 
 | type | 方向 | 头之后的内容 |
 |---|---|---|

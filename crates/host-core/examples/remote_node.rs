@@ -11,6 +11,7 @@
 //!                                            the Windows system host does
 //!   remote_node pair DIR NODE                reads the code from its input
 //!   remote_node view DIR NODE SECONDS [KBPS] one line a minute, then what it all came to
+//!   remote_node guess DIR NODE               six wrong passwords, then the right one
 //!   remote_node lan  DIR ADDR SECONDS [KBPS] the same over the local network
 //!
 //! The engine library belongs next to the program. A DIR is one device: its key and pairings.
@@ -77,6 +78,7 @@ fn main() {
         },
         "pair" => pair(arg(2)),
         "view" => view(&format!("fastpeer:{}", arg(2)), &dir, number(3, 60), number(4, 80_000) as u32),
+        "guess" => guess(&format!("fastpeer:{}", arg(2))),
         "lan" => view(arg(2), &dir, number(3, 60), number(4, 80_000) as u32),
         a => panic!("what is {a}?"),
     }
@@ -320,9 +322,8 @@ fn frame(id: u32, size: usize) -> Vec<u8> {
 
 // ---- the viewer -------------------------------------------------------------------
 
-fn view(addr: &str, dir: &std::path::Path, seconds: u64, kbps: u32) {
-    let port = std::env::var("PORT").map_or(DEFAULT_PORT, |p| p.parse().unwrap());
-    let p = Params {
+fn params(kbps: u32) -> Params {
+    Params {
         width: 0,
         height: 0,
         fps: 60,
@@ -342,7 +343,23 @@ fn view(addr: &str, dir: &std::path::Path, seconds: u64, kbps: u32) {
         regions: false,
         sharp_pointer: false,
         resume_privacy: false,
-    };
+    }
+}
+
+/// Wrong passwords one after the other, then the right one.
+fn guess(addr: &str) {
+    remote::warm_up(Duration::from_secs(20));
+    for i in 0..7 {
+        let password = if i < 6 { "wrong" } else { PASSWORD };
+        let r = net::connect(addr, DEFAULT_PORT, &Params { password: password.into(), ..params(20_000) });
+        println!("GUESS {i} {}", r.err().map_or("accepted".into(), |e| e.to_string()));
+    }
+    println!("GUESSED");
+}
+
+fn view(addr: &str, dir: &std::path::Path, seconds: u64, kbps: u32) {
+    let port = std::env::var("PORT").map_or(DEFAULT_PORT, |p| p.parse().unwrap());
+    let p = params(kbps);
     let begin = Instant::now();
     if remote::node_of(addr).is_some() {
         remote::warm_up(Duration::from_secs(20));

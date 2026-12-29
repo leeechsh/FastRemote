@@ -126,6 +126,10 @@ pub const T_SMALL_PACKETS: u8 = 0x27;
 /// after the HelloAck and after each move. Client -> host: u8 side to move it to, 0 = the person ended
 /// it: the host takes the display away at once instead of keeping it for a reconnect.
 pub const T_SECOND_SCREEN: u8 = 0x28;
+/// The first message each way of an encrypted session (`secure`): u8 version, then this side's half
+/// of the password exchange. The Hello follows encrypted, without the password. A host from before it
+/// closes the connection.
+pub const T_SECURE: u8 = 0x2C;
 pub const BYE_REPLACED: u8 = 1;
 pub const BYE_CLOSED_ON_HOST: u8 = 2;
 /// The viewer closes this connection only to make the next one (new settings): its privacy screen

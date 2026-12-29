@@ -29,6 +29,9 @@ socket2 = "0.5"
 ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize"] }
 sha2 = "0.10"
 getrandom = "0.2"
+# Encrypted sessions (secure): the password exchange, then AES-GCM and the keys for it.
+spake2 = "0.4"
+ring = "0.17"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

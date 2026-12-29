@@ -548,9 +548,10 @@ mod tests {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let host = std::thread::spawn(move || {
+            // Before anything is agreed on, a refusal comes as it always did.
             let (mut s, _) = l.accept().unwrap();
             let (ty, _) = read_msg(&mut s).unwrap();
-            assert_eq!(ty, crate::proto::T_HELLO);
+            assert_eq!(ty, crate::proto::T_SECURE);
             write_msg(&mut s, crate::proto::T_HELLO_ACK, &ack).unwrap();
         });
         let p = Params {

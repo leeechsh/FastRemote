@@ -168,7 +168,7 @@ fn call(server: Arc<Server>, s: &Session) {
                 let _ = std::thread::Builder::new().name("host-engine-rx".into()).spawn(move || udp.serve_engine(&s));
             }
             let who = if paired.name.is_empty() { "FastPeer".into() } else { paired.name };
-            session::run(server, control, caller, format!("{who}（{}{}）", remote::SCHEME, i.peer_node), None);
+            session::run(server, control, caller, format!("{who}（{}{}）", remote::SCHEME, i.peer_node), None, None);
         }
     }
 }

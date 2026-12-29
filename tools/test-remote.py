@@ -208,6 +208,18 @@ def refused(words):
     return case
 
 
+def guessing(p):
+    p.host()
+    p.pair()
+    p.run("guess", "guess", p.d / alpha, bravo)
+    p.until("guess", "^GUESSED", 60)
+    said = re.findall(r"^GUESS \d (.*)", p.text("guess"), re.M)
+    # Five are free; then not even the right one gets in for a while.
+    if [("太多次" in s, "密码不对" in s) for s in said] != [(False, True)] * 5 + [(True, False)] * 2:
+        raise Bad(said)
+    return said[-1]
+
+
 def old_gateway(p):
     p.gateway.knows_meetings = False
     return refused("升级网关")(p)
@@ -221,6 +233,7 @@ CASES = {
     "from a direct path to the relay": (to_relay, dict(sites=1)),
     "from the relay to a direct path": (to_direct, dict(direct=False, sites=1)),
     "the network fails for good": (lost, {}),
+    "guessing the password": (guessing, {}),
     "the other device is offline": (refused("不在线"), {}),
     "no path at all": (lambda p: (p.host(), refused("没有可用的中继")(p))[1], dict(direct=False)),
     "an old gateway": (old_gateway, {}),

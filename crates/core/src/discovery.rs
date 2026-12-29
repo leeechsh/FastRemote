@@ -512,13 +512,38 @@ fn search(
     found
 }
 
-/// Labels each host with the local link that reaches it and sorts wired first.
+/// 100.64.0.0/10: what Tailscale (and Headscale) give their devices. Traffic there is encrypted and
+/// its devices signed in already.
+pub fn is_overlay(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 100 && o[1] & 0xC0 == 64
+}
+
+/// An address of the open internet: neither a private network nor one this computer is on.
+pub fn is_public(ip: Ipv4Addr) -> bool {
+    !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || is_overlay(ip))
+        && !local_nets().iter().any(|n| n.ip & n.mask == u32::from(ip) & n.mask)
+}
+
+/// This computer's own address on such a network, if it is on one.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn overlay_address() -> Option<Ipv4Addr> {
+    // Which address packets to there leave from (their DNS server's; nothing is sent).
+    let s = UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("100.100.100.100:53").ok()?;
+    match s.local_addr().ok()? {
+        SocketAddr::V4(a) if is_overlay(*a.ip()) => Some(*a.ip()),
+        _ => None,
+    }
+}
+
 /// `ip` is this computer: loopback or one of its addresses (connecting to it shows its own
 /// screen inside itself, endlessly).
 pub fn is_this_computer(ip: Ipv4Addr) -> bool {
     ip.is_loopback() || ip.is_unspecified() || local_nets().iter().any(|n| n.ip == u32::from(ip))
 }
 
+/// Labels each host with the local link that reaches it and sorts wired first.
 pub fn finish(found: &mut Vec<Found>) {
     let nets = local_nets();
     // This computer answers too when it is a host itself: not a device to connect to.

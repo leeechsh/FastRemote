@@ -40,6 +40,17 @@ fn packets_to(sock: UdpSocket, to: SocketAddr) -> PacketOut {
     })
 }
 
+/// The same, sealed for the host.
+#[cfg(not(target_arch = "wasm32"))]
+fn sealed_packets_to(sock: UdpSocket, to: SocketAddr, seal: Option<Arc<crate::secure::Sealer>>) -> PacketOut {
+    let Some(seal) = seal else { return packets_to(sock, to) };
+    Arc::new(move |p| {
+        let mut out = Vec::with_capacity(p.len() + crate::secure::PACKET_OVERHEAD);
+        seal.packet(p, &mut out);
+        let _ = sock.send_to(&out, to);
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct Params {
     /// 0x0 = the display's native resolution.
@@ -121,6 +132,10 @@ pub struct SessionInfo {
     /// The host sends region updates (asked for with `Params::regions`, granted).
     pub regions: bool,
     pub dual_atlas: bool,
+    /// Everything between the two is encrypted (`secure`).
+    pub encrypted: bool,
+    /// The host's addresses on private networks that reach beyond the LAN (HelloAck trailer).
+    pub far: Vec<std::net::Ipv4Addr>,
 }
 
 impl SessionInfo {
@@ -196,6 +211,9 @@ pub struct Closer {
     tcp: Stream,
     tcp_tx: Sender<Vec<u8>>,
     coming_back: bool,
+    /// Lives as long as the connection.
+    #[cfg(not(target_arch = "wasm32"))]
+    _link: Option<crate::testlink::Link>,
 }
 
 impl Closer {
@@ -1061,6 +1079,31 @@ const HELLO_ACK_TIMEOUT: &str = "等了 15 秒被控端还没有回应：对方�
 /// Closed without a HelloAck: hosts before the refusal reasons, or not uulan at all.
 const HELLO_ACK_CLOSED: &str = "被控端没有回应就断开了连接：对方的 FastRemote 可能太旧，请两边都更新到最新版后再试";
 
+/// The host has no encryption and the way to it is no private network.
+const NOT_ENCRYPTED: &str = "对方的 FastRemote 版本较旧，不支持加密。通过公网连接必须加密，请先把对方更新到最新版";
+/// It had when we last spoke to it.
+const ENCRYPTION_GONE: &str = "这台电脑以前是加密连接的，这次却不支持加密，可能有别的电脑占用了它的地址。\
+     为了不泄露密码，这次没有连接。如果对方确实换回了旧版 FastRemote，把它从设备列表里删掉再连";
+
+/// Agrees with the host on keys, from the password. None: a host from before encryption, which closed
+/// the connection.
+#[cfg(not(target_arch = "wasm32"))]
+fn exchange_keys(tcp: &mut TcpStream, password: &str) -> Result<Option<crate::secure::Keys>> {
+    let half = crate::secure::Half::new(password.as_bytes(), false);
+    tcp.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let answer = write_msg(tcp, T_SECURE, half.message()).and_then(|_| read_msg(tcp));
+    let _ = tcp.set_read_timeout(None);
+    use io::ErrorKind::*;
+    match answer {
+        Ok((T_SECURE, theirs)) => half.finish(&theirs).map(Some).ok_or_else(|| anyhow!(SHORT_HELLO_ACK)),
+        Ok((T_HELLO_ACK, b)) if b.first().is_some_and(|s| *s != 0) => bail!("{}", crate::session::hello_refused(b[0], &b[1..])),
+        Ok(_) => bail!(SHORT_HELLO_ACK),
+        Err(e) if matches!(e.kind(), UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe) => Ok(None),
+        Err(e) if matches!(e.kind(), TimedOut | WouldBlock) => bail!(HELLO_ACK_TIMEOUT),
+        Err(e) => bail!(crate::session::connection_broke(&e)),
+    }
+}
+
 /// The Hello message. After the password, optional and in this order (older hosts stop reading
 /// early): the window's video area (0×0 = none), the screen it is shown on, `stream_trailer` (the
 /// HelloAck then ends with what was granted), and what kind of session it is if not remote control.
@@ -1164,6 +1207,8 @@ impl SessionInfo {
                 caps: 0,
                 regions: false,
                 dual_atlas: false,
+                encrypted: false,
+                far: Vec::new(),
             };
             let granted = r.u8()?;
             info.audio = granted & F_AUDIO != 0;
@@ -1181,6 +1226,10 @@ impl SessionInfo {
             info.caps = r.u32().unwrap_or_else(|| legacy_caps(info.host_os));
             let stream = if stream_trailer(p) != 0 || p.second_screen.is_some() { r.u32().unwrap_or(0) } else { 0 };
             info.host_id = r.str8().unwrap_or_default();
+            for _ in 0..r.u8().unwrap_or(0) {
+                let Some(&[a, b, c, d]) = r.bytes(4) else { break };
+                info.far.push(std::net::Ipv4Addr::new(a, b, c, d));
+            }
             use crate::regions::{CAP_444, CAP_DUAL_ATLAS, CAP_REGIONS, CAP_TIERS};
             let needed = CAP_REGIONS | CAP_TIERS | if info.chroma_444 { CAP_444 } else { 0 };
             info.regions = stream & needed == needed;
@@ -1251,7 +1300,8 @@ pub fn connect(_host: &str, _port: u16, _p: &Params) -> Result<Client> {
 /// Where a session's packets go and come from.
 #[cfg(not(target_arch = "wasm32"))]
 enum Packets {
-    Udp(UdpSocket),
+    /// And what opens them, in an encrypted session.
+    Udp(UdpSocket, Option<crate::secure::Opener>),
     Engine(crate::engine::Session),
 }
 
@@ -1260,32 +1310,90 @@ enum Packets {
 pub fn connect(host: &str, port: u16, p: &Params) -> Result<Client> {
     if let Some(node) = crate::remote::node_of(host) {
         let (session, control) = crate::remote::dial(node).map_err(|e| anyhow!(e))?;
-        return begin(control.into(), SocketAddr::from(([0, 0, 0, 0], 0)), Some(session), p);
+        let nowhere = SocketAddr::from(([0, 0, 0, 0], 0));
+        // Encrypted from end to end by the engine, which has checked whose key the other end has.
+        return begin(control.into(), nowhere, nowhere, Some(session), None, None, p);
     }
+    connect_over(host, port, p, crate::testlink::Spec::from_env())
+}
+
+/// `connect` on the local network; `link`: through a stand-in for a far link (tests, UULAN_LINK).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn connect_over(host: &str, port: u16, p: &Params, link: Option<crate::testlink::Spec>) -> Result<Client> {
+    let link = link.map(crate::testlink::Link::new);
     let addr = (host, port)
         .to_socket_addrs()
         .ok()
         .and_then(|mut a| a.find(|a| a.is_ipv4()))
         .ok_or_else(|| anyhow!(crate::session::host_not_found(host)))?;
+    let real = addr;
+    let addr = link.as_ref().map_or(Ok(addr), |l| l.tcp(addr))?;
     // Shown to the user as is (every viewer).
-    let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
-        .map_err(|e| anyhow!(crate::session::connect_failed(addr, &e)))?;
-    tcp.set_nodelay(true)?;
-    begin(tcp.into(), addr, None, p)
+    let open = || -> Result<TcpStream> {
+        let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+            .map_err(|e| anyhow!(crate::session::connect_failed(addr, &e)))?;
+        tcp.set_nodelay(true)?;
+        Ok(tcp)
+    };
+    let mut tcp = open()?;
+    let keys = exchange_keys(&mut tcp, &p.password)?;
+    let real_ip = match real.ip() {
+        IpAddr::V4(ip) => ip,
+        IpAddr::V6(_) => bail!(crate::session::host_not_found(host)),
+    };
+    if keys.is_none() {
+        // An older host. The password goes to it in the clear, so not where others could be listening
+        // or posing as it.
+        if crate::known::encrypts(host, real_ip, port) {
+            bail!(ENCRYPTION_GONE);
+        }
+        if crate::discovery::is_public(real_ip) {
+            bail!(NOT_ENCRYPTED);
+        }
+        tcp = open()?;
+    }
+    let encrypted = keys.is_some();
+    let client = begin(tcp.into(), addr, real, None, keys, link, p)?;
+    if encrypted {
+        crate::known::met(host, real_ip, port, &client.info.host_id, &client.info.far);
+    }
+    Ok(client)
 }
 
+/// The session on a connection that is open. `real`: the host's address, where `addr` is that of a
+/// stand-in for the way there (`link`). `engine`: the FastPeer session that `tcp` is part of.
 #[cfg(not(target_arch = "wasm32"))]
-fn begin(mut tcp: Stream, addr: SocketAddr, engine: Option<crate::engine::Session>, p: &Params) -> Result<Client> {
-    write_msg(&mut tcp, T_HELLO, &hello(p))?;
+fn begin(
+    tcp: Stream,
+    addr: SocketAddr,
+    real: SocketAddr,
+    engine: Option<crate::engine::Session>,
+    keys: Option<crate::secure::Keys>,
+    link: Option<crate::testlink::Link>,
+    p: &Params,
+) -> Result<Client> {
+    let (seal, unseal) = keys.as_ref().map(|k| k.control(crate::secure::Side::Viewer)).unzip();
+    let mut tcp_out = crate::wire::MsgOut::new(tcp.try_clone()?, seal);
+    let mut tcp_in = crate::wire::MsgIn::new(tcp.try_clone()?, unseal);
+    // The host knows from being able to open it that the password is right.
+    let without = keys.is_some().then(|| Params { password: String::new(), ..p.clone() });
+    tcp_out.send(T_HELLO, &hello(without.as_ref().unwrap_or(p)))?;
 
-    let (body, early_events) = read_hello_ack(&mut tcp)?;
-    let info = SessionInfo::from_ack(&body, addr, p)?;
+    let (body, early_events) = read_hello_ack(&mut tcp_in)?;
+    let mut info = SessionInfo::from_ack(&body, addr, p)?;
     // It took this for remote control: not what the person picked.
     if p.second_screen.is_some() && info.caps & CAP_SECOND_SCREEN == 0 {
         bail!("{}", crate::second_screen::host_too_old(&info.host_name));
     }
+    let (seal, unseal) = keys.as_ref().map(|k| k.packets(crate::secure::Side::Viewer)).unzip();
+    let seal = seal.map(Arc::new);
+    if let Some(k) = &keys {
+        crate::secure::session_started(info.token, k);
+    }
+    info.encrypted = keys.is_some() || engine.is_some();
 
-    let host_udp = SocketAddr::new(addr.ip(), info.udp_port);
+    let host_udp = SocketAddr::new(real.ip(), info.udp_port);
+    let host_udp = link.as_ref().map_or(Ok(host_udp), |l| l.udp(host_udp))?;
     let (packets, out, input_out) = match engine {
         Some(s) => {
             crate::remote::note_live(info.token, &s);
@@ -1313,8 +1421,8 @@ fn begin(mut tcp: Stream, addr: SocketAddr, engine: Option<crate::engine::Sessio
             udp.set_read_timeout(Some(Duration::from_millis(2)))?;
             let input_udp = UdpSocket::bind(("0.0.0.0", 0)).context("bind input UDP socket")?;
             input_udp.set_nonblocking(true)?;
-            let out = packets_to(udp.try_clone()?, host_udp);
-            (Packets::Udp(udp), out, packets_to(input_udp, host_udp))
+            let out = sealed_packets_to(udp.try_clone()?, host_udp, seal.clone());
+            (Packets::Udp(udp, unseal), out, sealed_packets_to(input_udp, host_udp, seal))
         }
     };
 
@@ -1322,28 +1430,27 @@ fn begin(mut tcp: Stream, addr: SocketAddr, engine: Option<crate::engine::Sessio
     let audio = Arc::new(AudioQueue::default());
     let stop = Arc::new(AtomicBool::new(false));
     let (tcp_tx, tcp_rx) = channel::<Vec<u8>>();
-    let closer = Closer { stop: stop.clone(), tcp: tcp.try_clone()?, tcp_tx: tcp_tx.clone(), coming_back: false };
+    let closer = Closer { stop: stop.clone(), tcp, tcp_tx: tcp_tx.clone(), coming_back: false, _link: link };
     let unsent = Arc::new(AtomicU32::new(0));
     {
-        let mut w = tcp.try_clone()?;
         let unsent = unsent.clone();
         std::thread::Builder::new().name("tcp-tx".into()).spawn(move || {
             while let Ok(msg) = tcp_rx.recv() {
                 if msg.is_empty() {
-                    let _ = w.shutdown(std::net::Shutdown::Write);
+                    tcp_out.shutdown(std::net::Shutdown::Write);
                     break;
                 }
-                let t0 = Instant::now();
-                if w.write_all(&msg).is_err() {
+                let (t0, len) = (Instant::now(), msg.len());
+                if tcp_out.send_frame(msg).is_err() {
                     // Wake tcp-rx immediately instead of leaving it blocked on silent link loss.
-                    let _ = w.shutdown(std::net::Shutdown::Both);
+                    tcp_out.shutdown(std::net::Shutdown::Both);
                     break;
                 }
                 // (The closer's own messages aren't counted.)
                 let _ = unsent.try_update(Relaxed, Relaxed, |n| n.checked_sub(1));
                 let ms = t0.elapsed().as_millis();
                 if ms >= 50 {
-                    crumb(&format!("tcp write of {} bytes took {ms} ms", msg.len()));
+                    crumb(&format!("tcp write of {len} bytes took {ms} ms"));
                 }
             }
         })?;
@@ -1358,7 +1465,6 @@ fn begin(mut tcp: Stream, addr: SocketAddr, engine: Option<crate::engine::Sessio
 
     let notices = ev_tx.clone();
     {
-        let mut tcp = tcp;
         let stop = stop.clone();
         let stats = stats.clone();
         std::thread::Builder::new().name("tcp-rx".into()).spawn(move || {
@@ -1369,7 +1475,7 @@ fn begin(mut tcp: Stream, addr: SocketAddr, engine: Option<crate::engine::Sessio
                 if stop.load(Relaxed) {
                     return; // closed on purpose: no Disconnected event
                 }
-                match read_msg(&mut tcp) {
+                match tcp_in.recv() {
                     Ok((ty, body)) => {
                         if let Some(ev) = control.message(ty, &body) {
                             if ev_tx.send(ev).is_err() {
@@ -1377,7 +1483,7 @@ fn begin(mut tcp: Stream, addr: SocketAddr, engine: Option<crate::engine::Sessio
                             }
                         }
                     }
-                    Err(e) => break ended_why(&tcp, &e),
+                    Err(e) => break ended_why(tcp_in.sock(), &e),
                 }
             };
             if stop.swap(true, Relaxed) {
@@ -1392,11 +1498,11 @@ fn begin(mut tcp: Stream, addr: SocketAddr, engine: Option<crate::engine::Sessio
     let frame_sink = rx.sink_slot.clone();
     let thread = std::thread::Builder::new().name("udp-rx".into());
     match packets {
-        Packets::Udp(udp) => {
-            if std::env::var_os("UULAN_SMALL_PACKETS").is_some() || SMALL_PACKET_HOSTS.lock().unwrap().contains(&addr.ip()) {
+        Packets::Udp(udp, unseal) => {
+            if std::env::var_os("UULAN_SMALL_PACKETS").is_some() || SMALL_PACKET_HOSTS.lock().unwrap().contains(&host_udp.ip()) {
                 rx.ask_small_packets(now_us());
             }
-            thread.spawn(move || rx.run(udp))?;
+            thread.spawn(move || rx.run(udp, unseal))?;
         }
         Packets::Engine(s) => {
             rx.units = (ENGINE_PAYLOAD, ENGINE_SMALL_PAYLOAD);
@@ -1438,7 +1544,7 @@ fn before_hello_ack(ty: u8, body: &[u8], skipped: &mut usize, early: &mut Vec<Ev
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read_hello_ack(tcp: &mut Stream) -> Result<(Vec<u8>, Vec<Event>)> {
+fn read_hello_ack(tcp: &mut crate::wire::MsgIn) -> Result<(Vec<u8>, Vec<Event>)> {
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut early = Vec::new();
     let mut skipped = 0usize;
@@ -1446,8 +1552,10 @@ fn read_hello_ack(tcp: &mut Stream) -> Result<(Vec<u8>, Vec<Event>)> {
         let Some(rem) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
             break Err(anyhow!(HELLO_ACK_TIMEOUT));
         };
-        tcp.set_read_timeout(Some(rem))?;
-        let (ty, body) = match read_msg(tcp) {
+        tcp.sock().set_read_timeout(Some(rem))?;
+        // (A host that couldn't open the Hello, the password being wrong, says so in the clear.)
+        let refused = |m: &[u8]| m.len() >= 2 && m[0] == T_HELLO_ACK && m[1] != 0;
+        let (ty, body) = match tcp.recv_or(refused) {
             Ok(m) => m,
             Err(e) => {
                 break Err(match e.kind() {
@@ -1465,7 +1573,7 @@ fn read_hello_ack(tcp: &mut Stream) -> Result<(Vec<u8>, Vec<Event>)> {
             break Err(e);
         }
     };
-    let _ = tcp.set_read_timeout(None);
+    let _ = tcp.sock().set_read_timeout(None);
     res
 }
 
@@ -1989,7 +2097,7 @@ impl UdpRx {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn run(mut self, sock: UdpSocket) {
+    fn run(mut self, sock: UdpSocket, mut unseal: Option<crate::secure::Opener>) {
         // Little CPU work but must never be starved by decoder/renderer threads.
         raise_thread_priority();
         self.begin();
@@ -2006,11 +2114,17 @@ impl UdpRx {
             let mut what = "recv";
             let mut recv_err: Option<(io::ErrorKind, Option<i32>)> = None;
             match r {
-                Ok((n, from)) if from.ip() == self.host => {
-                    self.handle(&buf[..n]);
-                    what = "handle";
+                Ok((n, from)) => {
+                    // What opens came from the host, wherever that is by now.
+                    let packet = match &mut unseal {
+                        Some(u) => u.packet(&mut buf[..n]),
+                        None => (from.ip() == self.host).then_some(&buf[..n]),
+                    };
+                    if let Some(p) = packet {
+                        self.handle(p);
+                        what = "handle";
+                    }
                 }
-                Ok(_) => {}
                 // Timeouts are our tick; Windows also reports ICMP port-unreachable
                 // as WSAECONNRESET on UDP sockets, which is harmless here.
                 Err(e) => {
@@ -3035,14 +3149,26 @@ mod tests {
         w.0
     }
 
+    /// The connection an old host answers: the first one began with a message it doesn't know, so it
+    /// closed that.
+    fn old_host_accept(l: &std::net::TcpListener) -> (TcpStream, Vec<u8>) {
+        let (mut s, _) = l.accept().unwrap();
+        assert_eq!(read_msg(&mut s).unwrap().0, T_SECURE);
+        drop(s);
+        let (mut s, _) = l.accept().unwrap();
+        let (ty, hello) = read_msg(&mut s).unwrap();
+        assert_eq!(ty, T_HELLO);
+        (s, hello)
+    }
+
     #[test]
     fn connect_tolerates_early_cursor_shape_before_hello_ack() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let srv = std::thread::spawn(move || {
-            let (mut s, _) = listener.accept().unwrap();
-            let (ty, _) = read_msg(&mut s).unwrap();
-            assert_eq!(ty, T_HELLO);
+            let (mut s, hello) = old_host_accept(&listener);
+            // It needs the password in the Hello.
+            assert!(hello.windows(6).any(|w| w == test_params().password.as_bytes()));
             // Simulate an older Mac host sending CursorShape (0x07) ahead of HelloAck (0x02).
             let mut cur = Writer::default();
             cur.u32(0x12345678).u16(1).u16(2).u16(2).u16(2).bytes(&[0u8; 16]);
@@ -3054,6 +3180,7 @@ mod tests {
 
         let client = connect("127.0.0.1", port, &test_params()).expect("connect should succeed");
         assert_eq!(client.info.host_name, "MacBook Pro");
+        assert!(!client.info.encrypted);
         assert_eq!(client.info.width, 2228);
         assert_eq!(client.info.height, 1440);
         // Asked for nothing it didn't grant: the viewer keeps drawing the pointer itself.
@@ -3073,8 +3200,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let srv = std::thread::spawn(move || {
-            let (mut s, _) = listener.accept().unwrap();
-            let _ = read_msg(&mut s).unwrap();
+            let (mut s, _) = old_host_accept(&listener);
             write_msg(&mut s, 0x55, &[1, 2, 3]).unwrap();
         });
 
@@ -3088,8 +3214,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let srv = std::thread::spawn(move || {
-            let (mut s, _) = listener.accept().unwrap();
-            let _ = read_msg(&mut s).unwrap();
+            old_host_accept(&listener);
         });
         let err = connect("127.0.0.1", port, &test_params()).err().expect("should fail");
         assert_eq!(err.to_string(), HELLO_ACK_CLOSED);

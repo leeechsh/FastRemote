@@ -7,6 +7,7 @@
 //! written here once and reaches every platform.
 //!
 //! - [`hello`]: the handshake, the feature flags a host grants and its capability bits.
+//! - `guess`: makes trying passwords slow.
 //! - [`udp`]: video/audio out (paced, NACK repair, small packets), input/ping/telemetry in.
 //! - `inject`: the viewer's input, injected on a thread of its own.
 //! - [`adapt`]: pacing, frame rate / bitrate and resolution steps from the viewer's reports.
@@ -21,6 +22,7 @@
 //! - [`telemetry_log`]: the JSONL log of every interval and change (for tuning and the self-test).
 
 pub mod adapt;
+mod guess;
 pub mod hello;
 mod inject;
 pub mod platform;

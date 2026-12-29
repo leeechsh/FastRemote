@@ -560,7 +560,7 @@ fn read_privacy_image() -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn write_atomic(dst: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(dst: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = dst.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -718,6 +718,8 @@ impl Config {
     }
 
     fn save_unlocked(&self) {
+        let gone = |h: &&SavedHost| !self.hosts.iter().any(|x| x.addr == h.addr && x.port == h.port);
+        crate::known::forget(&Self::load_unlocked().hosts.iter().filter(gone).map(|h| (h.addr.clone(), h.port)).collect::<Vec<_>>());
         if let Some(p) = path() {
             if let Ok(b) = serde_json::to_vec_pretty(self) {
                 // Write-then-rename: a crash mid-write must not wipe saved hosts and passwords.
