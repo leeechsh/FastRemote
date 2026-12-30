@@ -266,7 +266,8 @@ fn launch_installer(path: &Path) -> Result<String, String> {
     }
     let verb = wide(OsStr::new("runas"));
     let file = wide(path.as_os_str());
-    let params = wide(OsStr::new("/S"));
+    // /UPDATE: 装不上时要弹窗说明（单独的 /S 什么都不显示，给脚本用）。
+    let params = wide(OsStr::new("/S /UPDATE"));
     // SW_HIDE = 0：静默升级，uulan-setup.exe 会停掉旧进程、更新驱动和服务，并以普通权限重启 uulan。
     let rc = unsafe {
         ShellExecuteW(0, verb.as_ptr(), file.as_ptr(), params.as_ptr(), std::ptr::null(), 0)

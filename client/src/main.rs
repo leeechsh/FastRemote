@@ -316,7 +316,7 @@ fn main() {
         if let Err(e) = r {
             // The setup program's calls: a message box in a session nobody sees (a silent install
             // over SSH) would hang it.
-            if args.iter().any(|a| a == "--quiet") || args[0] == "--launch-unelevated" {
+            if args.iter().any(|a| a == "--quiet") || ["--launch-unelevated", "--setup-protect"].contains(&args[0].as_str()) {
                 setup::log_line(true, &format!("error: {e:#}"));
                 std::process::exit(1);
             }
@@ -491,7 +491,7 @@ fn run_session(req: SessionRequest, ctl: SessionCtl) -> SessionEnd {
 }
 
 /// --install-service / --uninstall-service / --service / --system-host (host/service.rs), and
-/// the setup program's --setup-stop / --launch-unelevated (setup.rs).
+/// the setup program's --setup-stop / --setup-protect / --launch-unelevated (setup.rs).
 #[cfg(windows)]
 fn service_command(args: &[String]) -> Option<Result<()>> {
     use host::service;
@@ -502,6 +502,10 @@ fn service_command(args: &[String]) -> Option<Result<()>> {
             }
             Ok(())
         }
+        "--setup-protect" => match args.get(1) {
+            Some(dir) => setup::protect(std::path::Path::new(dir), true),
+            None => Err(anyhow::anyhow!("--setup-protect DIR")),
+        },
         "--launch-unelevated" => setup::launch_unelevated(&args[1..]),
         "--install-service" => service::install().map(|()| {
             setup::log_line(false, &format!("FastRemote 系统服务已安装并启动：{}", service::installed_exe().display()));

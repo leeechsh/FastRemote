@@ -222,20 +222,6 @@ fn stop_service(svc: &Sc) {
     }
 }
 
-/// SYSTEM and Administrators only (the cached settings hold the host password).
-fn protect(dir: &Path) {
-    use std::os::windows::process::CommandExt;
-    let _ = std::fs::create_dir_all(dir);
-    let _ = std::process::Command::new("icacls")
-        .arg(dir)
-        .args(["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "/q"])
-        .creation_flags(CREATE_NO_WINDOW.0)
-        // Not into the setup program's details list: its text is in the OEM code page.
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
-}
-
 const FIREWALL_RULE: &str = "FastRemote 被控服务";
 
 /// A process in the background gets no firewall prompt: allow the installed exe in (private and
@@ -343,7 +329,10 @@ pub fn install() -> Result<()> {
             lpsaActions: actions.as_mut_ptr(),
         };
         let _ = ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_FAILURE_ACTIONS, Some(&fa as *const _ as *const _));
-        protect(&data_dir());
+        // The cached settings there hold the host password.
+        if let Err(e) = crate::setup::protect(&data_dir(), false) {
+            crate::setup::log_line(true, &format!("服务数据文件夹的权限没有设好：{e:#}"));
+        }
         firewall(true);
         // The virtual monitor for when this PC has none (vdisplay.rs): not having it is no reason
         // to fail the service.

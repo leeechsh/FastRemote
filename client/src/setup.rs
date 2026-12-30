@@ -4,6 +4,7 @@
 //!                                          sessions) so the files can be replaced. Exit code 2
 //!                                          when one of them was the app of a signed-in user:
 //!                                          the setup program starts it again afterwards.
+//!   uulan.exe --setup-protect DIR          makes DIR and gives it Program Files' permissions
 //!   uulan.exe --launch-unelevated [ARGS]   starts this exe as the signed-in user, not elevated
 //!                                          (the way Explorer would), with ARGS.
 
@@ -144,6 +145,47 @@ pub fn stop_all() -> bool {
     app
 }
 
+/// Everything for SYSTEM and administrators, inherited by what is in the folder; not from above it.
+const ADMINS: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+
+/// Makes `dir` and lets only SYSTEM and administrators into it; with `users_read`, everybody may
+/// read and run what is there, as in Program Files. Not through icacls: there are Windows builds
+/// (26300.10253) where that exits with -1 whatever it is asked, and no update went in.
+pub fn protect(dir: &std::path::Path, users_read: bool) -> Result<()> {
+    use windows::Win32::Foundation::{LocalFree, BOOL, HLOCAL};
+    use windows::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+    };
+    use windows::Win32::Security::{
+        GetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR,
+    };
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let sddl = wide(&format!("{ADMINS}{}", if users_read { "(A;OICI;0x1200a9;;;BU)" } else { "" }));
+    let name = wide(&dir.display().to_string());
+    unsafe {
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(sddl.as_ptr()), SDDL_REVISION_1, &mut sd, None)?;
+        let (mut there, mut default) = (BOOL(0), BOOL(0));
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let r = GetSecurityDescriptorDacl(sd, &mut there, &mut dacl, &mut default).and_then(|()| {
+            // Also passes it on to what is in the folder already.
+            SetNamedSecurityInfoW(
+                PCWSTR(name.as_ptr()),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                Some(dacl),
+                None,
+            )
+            .ok()
+        });
+        let _ = LocalFree(HLOCAL(sd.0));
+        r.with_context(|| format!("setting the permissions of {}", dir.display()))
+    }
+}
+
 fn quote(a: &str) -> String {
     if a.is_empty() || a.contains([' ', '\t', '"']) {
         format!("\"{}\"", a.replace('"', "\\\""))
@@ -206,4 +248,61 @@ pub fn launch_unelevated(args: &[String]) -> Result<()> {
         let _ = CloseHandle(pi.hProcess);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The folder's permissions as Windows writes them down.
+    fn sddl(path: &std::path::Path) -> String {
+        use windows::Win32::Foundation::{LocalFree, HLOCAL};
+        use windows::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+        };
+        use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+        let name = wide(&path.display().to_string());
+        unsafe {
+            let mut sd = PSECURITY_DESCRIPTOR::default();
+            GetNamedSecurityInfoW(PCWSTR(name.as_ptr()), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, None, None, None, None, &mut sd)
+                .ok()
+                .unwrap();
+            let mut text = PWSTR::null();
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &mut text, None)
+                .unwrap();
+            let s = text.to_string().unwrap();
+            let _ = LocalFree(HLOCAL(text.0.cast()));
+            let _ = LocalFree(HLOCAL(sd.0));
+            s
+        }
+    }
+
+    #[test]
+    fn a_folder_only_administrators_may_change() {
+        let dir = std::env::temp_dir().join(format!("FastRemote-protect-{}", std::process::id())).join("有 空格");
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("old.txt");
+        std::fs::write(&old, "x").unwrap();
+
+        protect(&dir, true).unwrap();
+        let d = sddl(&dir);
+        assert!(d.starts_with("D:P"), "{d}");
+        for ace in ["(A;OICI;FA;;;SY)", "(A;OICI;FA;;;BA)", "(A;OICI;0x1200a9;;;BU)"] {
+            assert!(d.contains(ace), "{d}");
+        }
+        assert_eq!(d.matches("(A;").count(), 3, "{d}");
+        // What was there before follows.
+        let f = sddl(&old);
+        assert!(f.contains("(A;ID;0x1200a9;;;BU)") && f.matches("(A;").count() == 3, "{f}");
+
+        // Its owner can still change the permissions, also when no administrator.
+        protect(&dir, false).unwrap();
+        let d = sddl(&dir);
+        assert!(!d.contains(";BU)") && d.matches("(A;").count() == 2, "{d}");
+
+        // Not one to be made.
+        assert!(protect(std::path::Path::new("Q:\\none\\FastRemote"), true).is_err());
+        // (Only administrators may delete it now: elsewhere it stays in the temporary folder, empty of sense.)
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
 }

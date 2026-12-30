@@ -249,8 +249,7 @@ jobs:
           ./tools/package-windows.ps1
           Copy-Item dist/FastRemote-setup.exe FastRemote-windows-x64-setup.exe
 
-      # The setup program carries the engine, and beside the exe it loads. (Not installed here: the
-      # setup program also installs a service and a display driver, and starts the app.)
+      # The setup program carries the engine, and beside the exe it loads. (Installed further down.)
       - name: Engine in the setup program, and it loads
         run: |
           $files = 7z l FastRemote-windows-x64-setup.exe
@@ -258,6 +257,37 @@ jobs:
           Copy-Item engine\* dist\
           $p = Start-Process -Wait -PassThru -NoNewWindow dist\FastRemote.exe -ArgumentList '--remote', 'check'
           if ($p.ExitCode -ne 0) { throw "the engine did not load (exit $($p.ExitCode))" }
+
+      # A new install, then an update over it, with an icacls that fails as in Windows 26300.10253:
+      # 1.4.0 stopped the old version there and then gave up without a word.
+      - name: Installs and updates
+        timeout-minutes: 5
+        run: |
+          $k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\icacls.exe'
+          New-Item $k -Force | Out-Null
+          Set-ItemProperty $k Debugger "$env:SystemRoot\System32\where.exe"
+          icacls "$env:SystemRoot\win.ini" 2>&1 | Out-Null
+          if ($LASTEXITCODE -eq 0) { throw 'icacls still works here' }
+          $dir = "$env:ProgramFiles\FastRemote"
+          foreach ($what in 'install', 'update') {
+            $p = Start-Process -PassThru "$PWD\FastRemote-windows-x64-setup.exe" -ArgumentList '/S'
+            $null = $p.Handle
+            if (-not $p.WaitForExit(120000)) { throw "${what}: not done after two minutes" }
+            if ($p.ExitCode -ne 0) { throw "${what}: exit $($p.ExitCode)" }
+            if ((Get-FileHash "$dir\FastRemote.exe").Hash -ne (Get-FileHash dist\FastRemote.exe).Hash) { throw "${what}: another exe" }
+            if ((Get-Service FastRemote).Status -ne 'Running') { throw "${what}: the service does not run" }
+            $acl = (Get-Acl $dir).Sddl
+            if ($acl -notmatch 'D:P' -or $acl -notmatch '\(A;OICI;0x1200a9;;;BU\)') { throw "${what}: permissions $acl" }
+            # Back to something else, for the update to replace.
+            if ($what -eq 'install') {
+              Stop-Service FastRemote
+              Get-Process FastRemote -ErrorAction SilentlyContinue | Stop-Process -Force
+              Start-Sleep 1
+              Add-Content "$dir\FastRemote.exe" 'old'
+              Start-Service FastRemote
+            }
+          }
+          exit 0
 
       - uses: actions/upload-artifact@v4
         with:

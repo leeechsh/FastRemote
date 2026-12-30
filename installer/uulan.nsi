@@ -23,8 +23,11 @@
 ; The exe does the parts that need to know FastRemote (client/src/setup.rs):
 ;   --setup-stop            stops the service and every running FastRemote.exe; exit code 2 when a
 ;                           user's app was among them (started again at the end)
+;   --setup-protect DIR     makes DIR, with Program Files' permissions
 ;   --launch-unelevated     starts the app as the signed-in user, not as this elevated setup
 ;   --install-service / --uninstall-service --quiet
+;
+; /S installs without a word. The app's own update adds /UPDATE: then a failure is still shown.
 
 Unicode true
 ManifestDPIAware true
@@ -67,6 +70,7 @@ VIFileVersion "${VERSION}.0"
 Var Relaunch   ; 1: a user's FastRemote was running before the update
 Var Relaunched ; 1: it was started again
 Var OldDir     ; where FastRemote is installed, before this setup ("": not installed)
+Var Tell       ; 1: say why it failed although silent (/UPDATE: the app's own update)
 Var DirText    ; the 安装位置 page's text
 
 ; ---- pages ------------------------------------------------------------------------------
@@ -102,6 +106,18 @@ VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "FileVersion" "${VERSION}"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "LegalCopyright" "MIT License"
 
+; ---- failing ------------------------------------------------------------------------------
+
+; Nothing of the installed copy was replaced yet: it goes on as before.
+!macro GiveUp text
+  ${If} $Tell == 1
+    MessageBox MB_ICONSTOP|MB_SETFOREGROUND "${text}"
+  ${Else}
+    MessageBox MB_ICONSTOP "${text}" /SD IDOK
+  ${EndIf}
+  Abort
+!macroend
+
 ; ---- sections ---------------------------------------------------------------------------
 
 Section "FastRemote（必需）" SecMain
@@ -110,12 +126,19 @@ Section "FastRemote（必需）" SecMain
   Call NormalizeDir
   Call CheckDir
   ${If} $R9 != ""
-    MessageBox MB_ICONSTOP "$R9" /SD IDOK
-    Abort
+    !insertmacro GiveUp "$R9"
+  ${EndIf}
+
+  File "/oname=$PLUGINSDIR\FastRemote-new.exe" "${EXE}"
+  ; Program Files' permissions also elsewhere (D:\ lets every user change what's in new folders):
+  ; SYSTEM and administrators full control, users read and run. Before anything is stopped.
+  nsExec::ExecToLog '"$PLUGINSDIR\FastRemote-new.exe" --setup-protect "$INSTDIR"'
+  Pop $0
+  ${If} $0 != 0
+    !insertmacro GiveUp "无法设置 $INSTDIR 的访问权限（$0），没有安装。$\r$\n换一个安装位置后重试。"
   ${EndIf}
 
   ; Stop everything that runs the old exe, using the new one (it knows --setup-stop).
-  File "/oname=$PLUGINSDIR\FastRemote-new.exe" "${EXE}"
   DetailPrint "正在关闭正在运行的 FastRemote…"
   nsExec::ExecToLog '"$PLUGINSDIR\FastRemote-new.exe" --setup-stop'
   Pop $0
@@ -124,14 +147,6 @@ Section "FastRemote（必需）" SecMain
   ${EndIf}
 
   SetOutPath "$INSTDIR"
-  ; Program Files' permissions also elsewhere (D:\ lets every user change what's in new folders):
-  ; SYSTEM and administrators full control, users read and run.
-  nsExec::Exec 'icacls "$INSTDIR" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /q'
-  Pop $0
-  ${If} $0 != 0
-    MessageBox MB_ICONSTOP "无法设置 $INSTDIR 的访问权限（$0）。$\r$\n换一个安装位置后重试。" /SD IDOK
-    Abort
-  ${EndIf}
   SetOverwrite try
   StrCpy $1 0
   copy:
@@ -144,8 +159,9 @@ Section "FastRemote（必需）" SecMain
         Sleep 1000
         Goto copy
       ${EndIf}
-      MessageBox MB_ICONSTOP "无法写入 $INSTDIR\FastRemote.exe（文件被占用）。$\r$\n关掉所有 FastRemote 窗口后重新运行安装程序。" /SD IDOK
-      Abort
+      ; The old exe is still there: as it was before.
+      Call StartOld
+      !insertmacro GiveUp "无法写入 $INSTDIR\FastRemote.exe（文件被占用），还是原来的版本。$\r$\n关掉所有 FastRemote 窗口后重新运行安装程序。"
     ${EndIf}
   SetOverwrite on
   File "/oname=FastRemote.ico" "${ICON}"
@@ -313,6 +329,13 @@ Function .onInit
   !insertmacro Utf16Log
   StrCpy $Relaunch 0
   StrCpy $Relaunched 0
+  StrCpy $Tell 0
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  ${IfNot} ${Errors}
+    StrCpy $Tell 1
+  ${EndIf}
   ; An update offers the installed copy's folder (older setups always used the default one),
   ; unless /D= gave another (NSIS has put it in $INSTDIR already).
   StrCpy $OldDir ""
@@ -333,6 +356,18 @@ Function .onInit
   !insertmacro Restore "Service" ${SecService}
   !insertmacro Restore "Autostart" ${SecAutostart}
   !insertmacro Restore "Desktop" ${SecDesktop}
+FunctionEnd
+
+; After --setup-stop, when the new version can't go in: the service and the app of the installed one.
+Function StartOld
+  ${If} $OldDir != ""
+    nsExec::Exec 'sc.exe start FastRemote' ; (not there without the service)
+    Pop $0
+    ${If} $Relaunch == 1
+      nsExec::Exec '"$OldDir\FastRemote.exe" --launch-unelevated --background'
+      Pop $0
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
 Function DirLeave
