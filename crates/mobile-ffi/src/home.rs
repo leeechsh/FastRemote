@@ -214,7 +214,8 @@ pub extern "C" fn fastremote_pair_cancel() {
     PAIRING.lock().unwrap().take();
 }
 
-#[cfg(test)]
+// (Not on Windows: a key is encrypted there, and these write one as phones keep it.)
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::io::{Read, Write};
