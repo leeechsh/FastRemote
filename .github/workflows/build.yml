@@ -268,11 +268,21 @@ jobs:
           Set-ItemProperty $k Debugger "$env:SystemRoot\System32\where.exe"
           icacls "$env:SystemRoot\win.ini" 2>&1 | Out-Null
           if ($LASTEXITCODE -eq 0) { throw 'icacls still works here' }
+          # Windows asks whether to trust the publisher of the display driver, and nobody is here to answer.
+          $signer = (Get-AuthenticodeSignature dist\vdd\MttVDD.cat).SignerCertificate
+          if (-not $signer) { throw 'the display driver is not signed' }
+          $store = [Security.Cryptography.X509Certificates.X509Store]::new('TrustedPublisher', 'LocalMachine')
+          $store.Open('ReadWrite'); $store.Add($signer); $store.Close()
           $dir = "$env:ProgramFiles\FastRemote"
           foreach ($what in 'install', 'update') {
             $p = Start-Process -PassThru "$PWD\FastRemote-windows-x64-setup.exe" -ArgumentList '/S'
             $null = $p.Handle
-            if (-not $p.WaitForExit(120000)) { throw "${what}: not done after two minutes" }
+            if (-not $p.WaitForExit(120000)) {
+              Get-CimInstance Win32_Process | Where-Object Name -match 'FastRemote|rundll32|drvinst|netsh|sc\.exe' | Format-List ProcessId, ParentProcessId, CommandLine | Out-Host
+              Get-Process | Where-Object MainWindowTitle | Format-Table Id, Name, MainWindowTitle | Out-Host
+              Get-Content "$env:ProgramData\FastRemote\*.log" -Tail 20 -ErrorAction SilentlyContinue | Out-Host
+              throw "${what}: not done after two minutes"
+            }
             if ($p.ExitCode -ne 0) { throw "${what}: exit $($p.ExitCode)" }
             if ((Get-FileHash "$dir\FastRemote.exe").Hash -ne (Get-FileHash dist\FastRemote.exe).Hash) { throw "${what}: another exe" }
             if ((Get-Service FastRemote).Status -ne 'Running') { throw "${what}: the service does not run" }
