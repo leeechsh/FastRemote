@@ -308,6 +308,9 @@ pub struct Mate {
     pub node: String,
     /// Its name for people, if it gave one.
     pub name: String,
+    /// The gateway has it logged in: not that a connection to it succeeds. None: not told.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub online: Option<bool>,
 }
 
 /// The other computers of the signer's account and app (FastRemote's): the site leaves out the

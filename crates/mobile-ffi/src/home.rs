@@ -75,6 +75,7 @@ fn home(hosts: &str) -> Value {
                 "name": d.name,
                 "paired": d.paired,
                 "mate": d.mate,
+                "online": d.online,
                 "new_key": new_keys.contains(&d.node),
                 "saved": d.saved,
             })
@@ -236,7 +237,7 @@ mod tests {
             "/api/devices" if ASKED.fetch_add(1, Relaxed) == 0 => json!({ "error": "wrong_time", "time": 1_700_000_000 }),
             "/api/devices" => {
                 assert_eq!(body["time"], 1_700_000_000);
-                json!({ "devices": [{ "node": "Office-PC-1", "name": "办公室" }, { "node": "phone_iPad-abcdef", "name": "iPad" }] })
+                json!({ "devices": [{ "node": "Office-PC-1", "name": "办公室", "online": true }, { "node": "phone_iPad-abcdef", "name": "iPad" }] })
             }
             "/api/logout" => json!({}),
             other => panic!("{other}"),
@@ -287,6 +288,8 @@ mod tests {
         let d = h["devices"].as_array().unwrap();
         assert_eq!(d.len(), 1, "neither the other phone nor what is on the local network: {h}");
         assert_eq!((&d[0]["name"], &d[0]["addr"], &d[0]["mate"], &d[0]["saved"]["password"]), (&json!("办公室"), &json!("fastpeer:Office-PC-1"), &json!(true), &json!("pw")));
+        assert_eq!(d[0]["online"], true);
+        assert!(!std::fs::read_to_string(dir.join("remote-devices.json")).unwrap().contains("online"), "soon out of date");
         assert!(!h.to_string().contains("4815162342108000"), "the token stays here");
         assert!(!remote::needs_pairing("Office-PC-1"));
 

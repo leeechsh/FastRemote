@@ -119,7 +119,7 @@ impl MainView {
         // One that was typed, and one connected to by that: not saved before the session ends.
         for node in self.home_open.iter().map(String::as_str).chain(s.running.iter().filter_map(|r| node_of(&r.addr))) {
             if !devices.iter().any(|d| d.node == node) {
-                devices.insert(0, Mine { node: node.into(), name: String::new(), saved: None, paired: false, mate: false });
+                devices.insert(0, Mine { node: node.into(), name: String::new(), saved: None, paired: false, mate: false, online: None });
             }
         }
         let account = s.remote.account.is_some();
@@ -213,7 +213,16 @@ impl MainView {
         let session = s.session_for(&addr, DEFAULT_PORT).map(|r| r.connected());
         let new_key = s.remote.new_keys.contains(&d.node);
         let named = !d.name.is_empty() && d.name != d.node;
-        let mut parts = vec![if named { d.node.clone() } else { "经网关连接".into() }];
+        let mut parts: Vec<String> = named.then(|| d.node.clone()).into_iter().collect();
+        if !named && d.online.is_none() {
+            parts.push("经网关连接".into());
+        }
+        // (One in a session is reached, whatever the gateway last said.)
+        let offline = d.online == Some(false) && session != Some(true);
+        let online = d.online.filter(|_| session.is_none()).map(|online| {
+            let (color, text) = if online { (theme.success, "在线") } else { (theme.muted_foreground.opacity(0.5), "离线") };
+            status_item(color, text.into())
+        });
         match session {
             Some(true) => parts.push("正在控制".into()),
             Some(false) => parts.push("正在连接…".into()),
@@ -230,18 +239,26 @@ impl MainView {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                    .child(div().font_weight(FontWeight::MEDIUM).when(offline, |d| d.text_color(theme.muted_foreground)).child(title))
                     .when(!os.is_empty(), |d| d.child(tag(os, &theme))),
             )
-            .child(div().text_sm().text_color(if new_key { theme.warning } else { theme.muted_foreground }).child(parts.join("  ·  ")));
+            .child(
+                h_flex()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(if new_key { theme.warning } else { theme.muted_foreground })
+                    .children(online)
+                    .children((!parts.is_empty()).then(|| parts.join("  ·  "))),
+            );
         let action = match session {
             Some(c) => self.disconnect_button(("mine-stop", i), &addr, DEFAULT_PORT, c, cx).into_any_element(),
             // (With its form open, that has the button.)
             None if open || new_key => div().into_any_element(),
             None => {
                 let d = d.clone();
+                // Not kept from trying: it may have come online just now.
                 Button::new(("mine-connect", i))
-                    .primary()
+                    .map(|b| if offline { b.outline() } else { b.primary() })
                     .small()
                     .label("连接")
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -253,7 +270,7 @@ impl MainView {
         };
         let toggled = d.clone();
         let row = list_row(("mine", i), open, &theme)
-            .child(Icon::new(IconName::Monitor).text_color(if session == Some(true) { theme.success } else { theme.link }))
+            .child(Icon::new(IconName::Monitor).text_color(if session == Some(true) { theme.success } else if offline { theme.muted_foreground } else { theme.link }))
             .child(text)
             .child(action)
             .child(Icon::new(if open { IconName::ChevronUp } else { IconName::ChevronDown }).small().text_color(theme.muted_foreground))
@@ -493,6 +510,6 @@ impl MainView {
         }
         self.adding_node = false;
         let known = self.state.read(cx).my_devices().into_iter().find(|d| d.node == node);
-        self.open_mine(&known.unwrap_or(Mine { node, name: String::new(), saved: None, paired: false, mate: false }), window, cx);
+        self.open_mine(&known.unwrap_or(Mine { node, name: String::new(), saved: None, paired: false, mate: false, online: None }), window, cx);
     }
 }

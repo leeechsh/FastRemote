@@ -212,8 +212,11 @@ private struct MyDeviceRow: View {
     private var sub: String {
         if device.newKey { return "设备密钥变了，需要确认" }
         let os = device.known.osLabel
-        return [os, device.hasName ? device.node : "经网关连接"].filter { !$0.isEmpty }.joined(separator: " · ")
+        let other = device.hasName ? device.node : device.online == nil ? "经网关连接" : ""
+        return [os, other].filter { !$0.isEmpty }.joined(separator: " · ")
     }
+
+    private var offline: Bool { device.online == false }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -222,15 +225,26 @@ private struct MyDeviceRow: View {
                     HStack(spacing: 14) {
                         Image(systemName: "display")
                             .font(.title3)
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(offline ? Color.secondary : Color.accentColor)
                             .frame(width: 28)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(device.title)
                                 .font(.body.weight(.medium))
-                            Text(sub)
-                                .font(.subheadline)
-                                .foregroundStyle(device.newKey ? Color.orange : .secondary)
-                                .truncationMode(.middle)
+                                .foregroundStyle(offline ? .secondary : .primary)
+                            HStack(spacing: 6) {
+                                if let online = device.online {
+                                    Circle()
+                                        .fill(online ? Color.green : Color.secondary.opacity(0.5))
+                                        .frame(width: 7, height: 7)
+                                    Text(online ? "在线" : "离线")
+                                        .fixedSize()
+                                }
+                                Text(sub)
+                                    .foregroundStyle(device.newKey ? Color.orange : .secondary)
+                                    .truncationMode(.middle)
+                            }
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
                         }
                         .lineLimit(1)
                         Spacer(minLength: 0)

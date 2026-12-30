@@ -40,12 +40,14 @@ struct MyDevice: Equatable, Decodable, Identifiable {
     var paired = false
     /// The account has it.
     var mate = false
+    /// Logged in at the gateway: not that a connection to it succeeds. nil: not known.
+    var online: Bool?
     /// It has another key than before: the person has to say that it is all right.
     var newKey = false
     var saved: SavedHostEntry?
 
     enum CodingKeys: String, CodingKey {
-        case node, addr, name, paired, mate, saved
+        case node, addr, name, paired, mate, online, saved
         case newKey = "new_key"
     }
 

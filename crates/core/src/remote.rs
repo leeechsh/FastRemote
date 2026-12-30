@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub use crate::config::{node_of, SCHEME};
 pub const SERVICE: &str = "fastremote.desktop";
@@ -407,6 +407,23 @@ pub fn account_info() -> Option<AccountInfo> {
 /// login are not shown.
 const MATES: &str = "remote-devices.json";
 
+/// Which of them were online when the site last answered, for whom (the key) and when. Not kept in
+/// the file: it is soon out of date.
+type Online = (String, SystemTime, Vec<(String, bool)>);
+static ONLINE: Mutex<Option<Online>> = Mutex::new(None);
+
+/// How long that counts. By the clock on the wall, which goes on while the device sleeps.
+const ONLINE_FOR: Duration = Duration::from_secs(150);
+
+/// Adds to `mates` what is known of them at `now`; nothing if that is too old or another login's.
+fn with_online(mut mates: Vec<Mate>, key: &str, told: Option<&Online>, now: SystemTime) -> Vec<Mate> {
+    let told = told.filter(|(k, at, _)| k == key && now.duration_since(*at).is_ok_and(|d| d < ONLINE_FOR));
+    for m in &mut mates {
+        m.online = told.and_then(|(_, _, all)| all.iter().find(|(node, _)| *node == m.node)).map(|(_, online)| *online);
+    }
+    mates
+}
+
 /// The other computers of this computer's account, as the login site last told: shown without
 /// asking it each time, and when it cannot be reached.
 pub fn mates() -> Vec<account::Mate> {
@@ -416,7 +433,8 @@ pub fn mates() -> Vec<account::Mate> {
         return Vec::new();
     }
     let all: Vec<Mate> = serde_json::from_value(v["devices"].clone()).unwrap_or_default();
-    all.into_iter().filter(|m| !is_phone(&m.node)).collect()
+    let all = all.into_iter().filter(|m| !is_phone(&m.node)).collect();
+    with_online(all, &a.key, ONLINE.lock().unwrap().as_ref(), SystemTime::now())
 }
 
 /// Asks the login site which other computers the account has, and keeps the answer. `host`: the
@@ -431,7 +449,14 @@ pub fn refresh_mates(host: Option<&(dyn Signer + Send)>) -> Result<Vec<account::
     };
     let mine = [own_node(), book().node];
     let list: Vec<account::Mate> = account::devices(&a.site, signer)?.into_iter().filter(|m| check_node(&m.node).is_ok() && !is_phone(&m.node) && !mine.contains(&m.node)).collect();
-    write_private(&dir()?.join(MATES), json!({ "key": a.key, "devices": list }).to_string().as_bytes())?;
+    let online = list.iter().filter_map(|m| Some((m.node.clone(), m.online?))).collect();
+    *ONLINE.lock().unwrap() = Some((a.key.clone(), SystemTime::now(), online));
+    let known: Vec<Mate> = list.iter().map(|m| Mate { online: None, ..m.clone() }).collect();
+    let (path, bytes) = (dir()?.join(MATES), json!({ "key": a.key, "devices": known }).to_string().into_bytes());
+    // (Asked often, and seldom anything new.)
+    if std::fs::read(&path).ok().as_ref() != Some(&bytes) {
+        write_private(&path, &bytes)?;
+    }
     Ok(list)
 }
 
@@ -445,17 +470,19 @@ pub struct Mine {
     pub paired: bool,
     /// The account has it.
     pub mate: bool,
+    /// Logged in at the gateway (`Mate::online`). None: not known, as of one that is only paired.
+    pub online: Option<bool>,
 }
 
 /// The computers reached through the gateway, each once: paired ones, those of the account
-/// (`mates`), and those connected to before (`hosts`). The one used last comes first. `me`: what
-/// this device is called.
+/// (`mates`), and those connected to before (`hosts`). The one used last comes first, those that are
+/// offline after the others. `me`: what this device is called.
 pub fn my_devices(book: &Book, mates: &[Mate], hosts: &[SavedHost], me: &[&str]) -> Vec<Mine> {
     let mut all: Vec<Mine> = Vec::new();
     let mut add = |node: &str, name: &str, paired: bool, mate: bool| {
         let i = all.iter().position(|d| d.node == node).unwrap_or_else(|| {
             let saved = hosts.iter().find(|h| node_of(&h.addr) == Some(node)).cloned();
-            all.push(Mine { node: node.into(), name: String::new(), saved, paired: false, mate: false });
+            all.push(Mine { node: node.into(), name: String::new(), saved, paired: false, mate: false, online: None });
             all.len() - 1
         });
         let d = &mut all[i];
@@ -467,7 +494,10 @@ pub fn my_devices(book: &Book, mates: &[Mate], hosts: &[SavedHost], me: &[&str])
     book.hosts.iter().for_each(|p| add(&p.node, &p.name, true, false));
     mates.iter().filter(|m| !me.contains(&m.node.as_str())).for_each(|m| add(&m.node, &m.name, false, true));
     hosts.iter().filter_map(|h| Some((node_of(&h.addr)?, h))).for_each(|(node, h)| add(node, &h.name, false, false));
-    all.sort_by_key(|d| std::cmp::Reverse(d.saved.as_ref().map_or(0, |h| h.last_used)));
+    for d in &mut all {
+        d.online = mates.iter().find(|m| m.node == d.node).and_then(|m| m.online);
+    }
+    all.sort_by_key(|d| (d.online == Some(false), std::cmp::Reverse(d.saved.as_ref().map_or(0, |h| h.last_used))));
     all
 }
 
@@ -1324,7 +1354,7 @@ mod tests {
     #[test]
     fn every_computer_of_mine_once() {
         let paired = |node: &str| Paired { node: node.into(), ..Default::default() };
-        let mate = |node: &str, name: &str| Mate { node: node.into(), name: name.into() };
+        let mate = |node: &str, name: &str| Mate { node: node.into(), name: name.into(), online: None };
         let saved = |addr: &str, name: &str, last_used| SavedHost { addr: addr.into(), name: name.into(), last_used, ..Default::default() };
         let book = Book { node: "This-Mac-1".into(), hosts: vec![paired("Office-1")], ..Default::default() };
         let mates = [mate("This-Mac-1", "me"), mate("Office-1", "办公室"), mate("Studio-1", "")];
@@ -1332,6 +1362,20 @@ mod tests {
         let got = my_devices(&book, &mates, &hosts, &["This-Mac-1"]);
         let short: Vec<_> = got.iter().map(|d| (d.node.as_str(), d.name.as_str(), d.paired, d.mate, d.saved.is_some())).collect();
         assert_eq!(short, [("Studio-1", "studio", false, true, true), ("Old-PC-1", "旧电脑", false, false, true), ("Office-1", "办公室", true, true, false)]);
+
+        // One that is offline goes last, however lately it was used; nothing is known of one the
+        // account does not have.
+        let now = SystemTime::now();
+        let told = ("k".to_string(), now, vec![("Studio-1".to_string(), false), ("Office-1".to_string(), true)]);
+        let at = |now, key| {
+            let mates = with_online(mates.to_vec(), key, Some(&told), now);
+            my_devices(&book, &mates, &hosts, &["This-Mac-1"]).into_iter().map(|d| (d.node, d.online)).collect::<Vec<_>>()
+        };
+        let is = |node: &str, online| (node.to_string(), online);
+        assert_eq!(at(now, "k"), [is("Old-PC-1", None), is("Office-1", Some(true)), is("Studio-1", Some(false))]);
+        for (now, key) in [(now + ONLINE_FOR, "k"), (now - Duration::from_secs(9), "k"), (now, "other")] {
+            assert!(at(now, key).iter().all(|(_, online)| online.is_none()));
+        }
     }
 
     #[test]

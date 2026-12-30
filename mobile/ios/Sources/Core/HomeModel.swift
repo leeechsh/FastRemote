@@ -32,6 +32,7 @@ final class HomeModel: ObservableObject {
     @Published private(set) var ready = false
     @Published private(set) var signingIn = false
     @Published private(set) var signingOut = false
+    /// The person asked for the computers anew. (Asked now and then anyway, without showing it.)
     @Published private(set) var refreshing = false
     @Published var error: String?
     @Published var sheet: HomeSheet?
@@ -42,6 +43,7 @@ final class HomeModel: ObservableObject {
     private let reader = DispatchQueue(label: "home.state", qos: .userInitiated)
     private var timer: Timer?
     private var askedMates: Date?
+    private var asking = false
     private var web: WebSignIn?
     private var pairings = 0
     private var observers: [NSObjectProtocol] = []
@@ -53,8 +55,9 @@ final class HomeModel: ObservableObject {
     /// Where the engine was started. nil: not known yet.
     private var engineAt: String?
 
-    /// How often the login site is asked again which computers the account has.
-    private static let matesAgain: TimeInterval = 180
+    /// How often the login site is asked again which computers the account has and
+    /// which are online.
+    private static let matesAgain: TimeInterval = 15
     /// How long the engine goes on in the background: iOS gives about 30 s. Pulling down the
     /// notifications counts as background too, and nobody wants to connect anew after that.
     private static let staysAwake: TimeInterval = 25
@@ -113,19 +116,24 @@ final class HomeModel: ObservableObject {
 
     /// Asks the login site for the account's computers. `loud`: the person wants to know if it fails.
     func refresh(loud: Bool = false) {
-        guard state.account != nil, !refreshing else { return }
+        guard state.account != nil else { return }
+        if loud {
+            refreshing = true
+            warmUp()
+        }
+        guard !asking else { return }
         askedMates = Date()
-        refreshing = true
+        asking = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let why = HomeBridge.refresh()
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.asking = false
+                if self.refreshing { self.error = why }
                 self.refreshing = false
-                if loud { self.error = why }
                 self.look()
             }
         }
-        if loud { warmUp() }
     }
 
     // MARK: - Asleep and awake

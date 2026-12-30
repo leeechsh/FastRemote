@@ -182,6 +182,7 @@ impl MainView {
         let seen_display_id = s.display_id;
         let seen_connected = s.running.iter().filter(|r| r.connected()).count();
         let seen_epoch = s.session_epoch;
+        let s_in_front = s.in_front.clone();
         let res_ix = Resolution::ALL.iter().position(|r| *r == settings.max_resolution).unwrap_or(0);
         let codec_ix = CodecPref::ALL.iter().position(|c| *c == settings.codec).unwrap_or(0);
         let custom = settings.custom_mbps.to_string();
@@ -221,6 +222,12 @@ impl MainView {
                 theme::apply(a, cx);
             }
         }));
+        let in_front = s_in_front.clone();
+        in_front.store(window.is_window_active(), std::sync::atomic::Ordering::Relaxed);
+        subs.push(cx.observe_window_activation(window, move |_, window, _| {
+            in_front.store(window.is_window_active(), std::sync::atomic::Ordering::Relaxed)
+        }));
+        subs.push(cx.on_release(move |_, _| s_in_front.store(false, std::sync::atomic::Ordering::Relaxed)));
         subs.push(cx.subscribe_in(&code, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => this.code_typed(false, window, cx),
             InputEvent::PressEnter { .. } => this.code_typed(true, window, cx),

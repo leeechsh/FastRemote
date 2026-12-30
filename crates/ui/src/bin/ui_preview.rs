@@ -468,8 +468,8 @@ fn main() {
                     if name.starts_with("home-") && name != "home-empty" {
                         s.remote.book.hosts = vec![device("a", "Office-PC-3c4d", "办公室的电脑"), device("c", "LABWIN-0d6e75", "")];
                         // The account's other computers, as the site tells: one also paired, one new.
-                        s.remote.mates = [("LABWIN-0d6e75", "LabWin"), ("Studio-Mac-5e6f", "工作室的 Mac")]
-                            .map(|(node, name)| uulan_core::account::Mate { node: node.into(), name: name.into() })
+                        s.remote.mates = [("LABWIN-0d6e75", "LabWin", name != "home-offline"), ("Studio-Mac-5e6f", "工作室的 Mac", name == "home-new-key")]
+                            .map(|(node, name, online)| uulan_core::account::Mate { node: node.into(), name: name.into(), online: Some(online) })
                             .to_vec();
                         for (node, name) in [("LABWIN-0d6e75", "LabWin"), ("MacBook-Air-77f0", "")] {
                             s.cfg.hosts.push(SavedHost {

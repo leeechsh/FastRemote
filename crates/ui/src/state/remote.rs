@@ -27,8 +27,10 @@ pub struct RemoteView {
     pub new_keys: Vec<String>,
 }
 
-/// How often the login site is asked again which computers the account has.
-const MATES_AGAIN: Duration = Duration::from_secs(180);
+/// How often the login site is asked again which computers the account has and which are online:
+/// with the window in front, and otherwise.
+const MATES_AGAIN: Duration = Duration::from_secs(15);
+const MATES_AGAIN_BEHIND: Duration = Duration::from_secs(60);
 
 /// Pairing with a computer to control; it is connected to right after.
 pub struct Pairing {
@@ -66,14 +68,15 @@ impl AppState {
     }
 
     /// Asks the login site for the account's computers: at once after a sign-in, then now and then.
-    fn watch_mates(host: Option<Arc<dyn HostBackend>>, kick: Arc<AtomicBool>) {
+    fn watch_mates(host: Option<Arc<dyn HostBackend>>, kick: Arc<AtomicBool>, in_front: Arc<AtomicBool>) {
         let _ = std::thread::Builder::new().name("account-devices".into()).spawn(move || {
             let (mut asked, mut failed): (Option<(String, Instant)>, Option<String>) = (None, None);
             loop {
                 let key = remote::account_info().map(|a| a.key);
+                let again = if in_front.load(Relaxed) { MATES_AGAIN } else { MATES_AGAIN_BEHIND };
                 let due = match (&key, &asked) {
                     (None, _) => false,
-                    (Some(k), Some((was, at))) => k != was || at.elapsed() >= MATES_AGAIN,
+                    (Some(k), Some((was, at))) => k != was || at.elapsed() >= again,
                     (Some(_), None) => true,
                 };
                 if let (true, Some(k)) = (due, key) {
@@ -103,7 +106,7 @@ impl AppState {
         }
         self.page = Page::Home;
         let (host, tx, kick) = (self.host(), self.tx.clone(), self.remote_kick.clone());
-        Self::watch_mates(host.clone(), kick.clone());
+        Self::watch_mates(host.clone(), kick.clone(), self.in_front.clone());
         let _ = std::thread::Builder::new().name("remote-state".into()).spawn(move || {
             let mut last = RemoteView::default();
             loop {

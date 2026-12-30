@@ -281,6 +281,8 @@ pub struct AppState {
     /// What the last sign-in or sign-out came to, for people.
     pub remote_note: Option<String>,
     remote_kick: Arc<AtomicBool>,
+    /// The person has the window in front: what 首页 shows is asked for more often.
+    pub(crate) in_front: Arc<AtomicBool>,
     tx: mpsc::UnboundedSender<Msg>,
     _rx: Task<()>,
 }
@@ -453,6 +455,7 @@ impl AppState {
             signing_in: None,
             remote_note: None,
             remote_kick: Arc::default(),
+            in_front: Arc::default(),
             tx,
             _rx: rx_task,
         }
@@ -499,6 +502,7 @@ impl AppState {
             signing_in: None,
             remote_note: None,
             remote_kick: Arc::default(),
+            in_front: Arc::default(),
             tx,
             _rx: rx_task,
         }
