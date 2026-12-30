@@ -1,10 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The drawing of crates/ui/src/icon.rs. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <group>
+        <!-- A gap around the pointer. -->
+        <clip-path android:pathData="M0,0H108V62.9L42.32,39.44L66.81,108H0z" />
+        <path
+            android:pathData="M37.4,34.09H66.78A6.19,6.19 0 0 1 72.97,40.28V58.86A6.19,6.19 0 0 1 66.78,65.05H37.4A6.19,6.19 0 0 1 31.21,58.86V40.28A6.19,6.19 0 0 1 37.4,34.09z"
+            android:strokeWidth="4.61"
+            android:strokeColor="#FFFFFF" />
+    </group>
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M28,34h52a6,6 0 0,1 6,6v28a6,6 0 0,1 -6,6H60v6h10v5H38v-5h10v-6H28a6,6 0 0,1 -6,-6V40a6,6 0 0,1 6,-6zm0,6v28h52V40H28z" />
+        android:pathData="M52.67,49.79L61.49,74.48L65.52,62.64L77.36,58.61z"
+        android:strokeWidth="3.46"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineJoin="round" />
 </vector>

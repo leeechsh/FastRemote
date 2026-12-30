@@ -70,7 +70,9 @@ GPUI 编译着色器要用其中的 fxc.exe）。打安装包还要 [NSIS 3](htt
 
 产出 `dist\FastRemote.exe`（程序本体）和 `dist\FastRemote-setup.exe`（对外发布的安装包，[installer/uulan.nsi](../installer/uulan.nsi)）。
 只要程序本身的话 `cargo build --release -p uulan`，产出 `target\release\uulan.exe`。
-安装包的图标 `installer/uulan.ico` 由 `installer/make-ico.py` 从 Mac 版图标生成。
+图标画在 `crates/ui/src/icon.rs` 里。改了之后在 Mac 上运行
+`cargo run --release -p uulan-ui --features icon-export --bin app-icon`，重新生成 Mac、Windows、iOS 和网页的图标文件；
+Android 的是矢量图，要手动改 `ic_launcher_bg.xml` 和 `ic_launcher_fg.xml`。
 
 ### Android 和 iOS
 

@@ -33,7 +33,7 @@ moxcms = "0.8"
 [features]
 # Offscreen screenshots of the UI (macOS Metal) for development: `cargo run -p uulan-ui --features preview --bin ui-preview`.
 preview = ["gpui-kit/test-support"]
-# The macOS app icon as PNGs: `cargo run --release -p uulan-ui --features icon-export --bin app-icon -- DIR.iconset`.
+# Every platform's icon file: `cargo run --release -p uulan-ui --features icon-export --bin app-icon`.
 icon-export = []
 
 [[bin]]

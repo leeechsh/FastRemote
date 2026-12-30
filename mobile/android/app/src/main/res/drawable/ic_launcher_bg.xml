@@ -1,10 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The drawing of crates/ui/src/icon.rs. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#2664EC"
-        android:pathData="M0,0h108v108h-108z" />
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endColor="#12BDF0"
+                android:endX="90"
+                android:endY="90"
+                android:startColor="#2563FF"
+                android:startX="18"
+                android:startY="18"
+                android:type="linear" />
+        </aapt:attr>
+    </path>
 </vector>
