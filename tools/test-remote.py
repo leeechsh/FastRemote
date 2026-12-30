@@ -287,6 +287,32 @@ def guessing(p):
     return said[-1]
 
 
+def another_key(p):
+    """Two computers of one account need no pairing, but one that comes back with another key is asked about."""
+    for name in (alpha, bravo):
+        f = p.d / name / "remote-login.json"
+        login = json.loads(f.read_text())
+        login["account"] = {"site": "", "provider": "", "label": "", "node": name, "key": ""}
+        f.write_text(json.dumps(login))
+
+    def connect(what):
+        p.run(what, "trust", p.d / alpha, bravo).wait(60)
+        return re.findall("^(?:FIRST|TRUSTED) .*", p.text(what), re.M)
+    p.host()
+    if [connect(f"trust{i}") for i in range(2)] != [["FIRST CONNECTED new keys []"]] * 2:
+        raise Bad(p.text("trust0") + p.text("trust1"))
+    p.processes[bravo].kill()
+    p.processes[bravo].wait()
+    (p.d / bravo / "remote-key").unlink()
+    p.host()
+    first, then = connect("trust2")
+    if "密钥和以前不同" not in first or bravo not in first or then != "TRUSTED CONNECTED new keys []":
+        raise Bad([first, then])
+    if len(connect("trust3")) != 1:
+        raise Bad(p.text("trust3"))
+    return first
+
+
 def old_gateway(p):
     p.gateway.knows_meetings = False
     return refused("升级网关")(p)
@@ -302,6 +328,7 @@ CASES = {
     "a slow path that loses packets": (slow, dict(net=Slow)),
     "the network fails for good": (lost, {}),
     "guessing the password": (guessing, {}),
+    "a computer of the account with another key": (another_key, {}),
     "the other device is offline": (refused("不在线"), {}),
     "no path at all": (lambda p: (p.host(), refused("没有可用的中继")(p))[1], dict(direct=False)),
     "an old gateway": (old_gateway, {}),

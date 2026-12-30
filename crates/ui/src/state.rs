@@ -20,10 +20,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 mod remote;
-pub use remote::{Pairing, RemoteView};
+pub use remote::{Mine, Pairing, RemoteView};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
+    /// The account and its computers (view/home.rs).
+    Home,
     Devices,
     /// 副屏: which device is the screen, this one or another.
     Screen,
@@ -1121,6 +1123,7 @@ impl AppState {
         });
         self.connected_seen = self.running.iter().filter(|r| r.connected()).count();
         self.session_epoch += 1;
+        self.remote_kick.store(true, Relaxed);
         self.scanner.slow.store(others, Relaxed);
         self.scanner.kick.store(true, Relaxed);
     }

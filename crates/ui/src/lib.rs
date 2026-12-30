@@ -199,7 +199,7 @@ pub struct Launch {
 
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
-    [Monitor, ScreenShare, Sun, Moon, SunMoon, MonitorSmartphone, TabletSmartphone, Keyboard, MousePointer, Wifi]
+    [Monitor, ScreenShare, Sun, Moon, SunMoon, MonitorSmartphone, TabletSmartphone, Keyboard, MousePointer, Wifi, House, Laptop]
 );
 
 /// The component icons plus the few extra Lucide icons this UI uses.
@@ -271,7 +271,7 @@ mod tests {
     /// An icon that isn't in `AppAssets` is drawn as nothing: a button nobody sees.
     #[test]
     fn every_icon_the_ui_uses_is_embedded() {
-        let names = concat!(include_str!("view.rs"), include_str!("view/devices.rs"), include_str!("view/host.rs"), include_str!("view/screen.rs")).split("IconName::").skip(1).filter_map(|s| s.split(|c: char| !c.is_alphanumeric()).next());
+        let names = concat!(include_str!("view.rs"), include_str!("view/devices.rs"), include_str!("view/home.rs"), include_str!("view/remote.rs"), include_str!("view/host.rs"), include_str!("view/screen.rs")).split("IconName::").skip(1).filter_map(|s| s.split(|c: char| !c.is_alphanumeric()).next());
         for name in names {
             let mut path = String::from("icons/");
             for (i, c) in name.chars().enumerate() {

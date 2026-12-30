@@ -1,4 +1,4 @@
-//! The main window: a title bar, a navigation panel, five pages (设备 / 副屏 / 本机 / 设置 / 关于) and a
+//! The main window: a title bar, a navigation panel, the pages (首页 / 设备 / 副屏 / 本机 / 设置 / 关于) and a
 //! status bar. Styled after Zed (One Light / One Dark, see theme.rs): quiet surfaces, thin
 //! borders, settings as rows in bordered groups.
 
@@ -24,6 +24,7 @@ use uulan_core::config::{node_of, Appearance, CodecPref, Quality, Resolution, Sa
 use uulan_core::keymap::{KeyMap, ModKey};
 use uulan_core::proto::{DisplayInfo, OS_MAC, OS_WINDOWS};
 
+mod home;
 mod remote;
 
 type Choices = Vec<SharedString>;
@@ -115,6 +116,8 @@ pub struct MainView {
     /// 我的设备: the name typed under 添加设备, while that is open.
     add_node: Entity<InputState>,
     adding_node: bool,
+    /// The device of 首页 whose form is open, if it is still the one in the form.
+    home_open: Option<String>,
     node_error: Option<&'static str>,
     /// Why the folder just picked for received files can't be used.
     save_dir_error: Option<String>,
@@ -357,6 +360,7 @@ impl MainView {
             editing_node: false,
             add_node,
             adding_node: false,
+            home_open: None,
             node_error: None,
             save_dir_error: None,
             seen_hevc: hevc,
@@ -373,8 +377,9 @@ impl MainView {
             screen_pw,
             _subs: subs,
         };
-        // Preselect the most recent device.
-        if let Some(h) = v.state.read(cx).cfg.hosts.first().cloned() {
+        // Preselect the most recent device. (Those of 首页 have their form there.)
+        let recent = v.state.read(cx).cfg.hosts.iter().find(|h| node_of(&h.addr).is_none()).cloned();
+        if let Some(h) = recent {
             v.pick((h.addr.clone(), h.port), Some(h), window, cx);
         }
         v
@@ -498,6 +503,7 @@ impl MainView {
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let page = self.state.read(cx).page;
+        let home = self.state.read(cx).remote.available || page == Page::Home;
         let host_warning = self.state.read(cx).host_warning().is_some();
         let update = self.state.read(cx).update_offer().is_some();
         let theme = cx.theme().clone();
@@ -538,7 +544,8 @@ impl MainView {
             .border_color(theme.sidebar_border)
             .p_2()
             .gap_0p5()
-            .child(nav("nav-devices", IconName::Monitor, Page::Devices, cx))
+            .when(home, |d| d.child(nav("nav-home", IconName::House, Page::Home, cx)))
+            .child(nav("nav-devices", if uulan_core::P2P { IconName::Monitor } else { IconName::Wifi }, Page::Devices, cx))
             .child(nav("nav-screen", IconName::MonitorSmartphone, Page::Screen, cx))
             .child(nav("nav-host", IconName::ScreenShare, Page::Host, cx))
             .child(nav("nav-settings", IconName::Settings, Page::Settings, cx))
@@ -849,7 +856,7 @@ impl MainView {
         } else if chroma_no_hevc {
             "这台电脑不能解码 HEVC，用不了"
         } else if chroma_h264 {
-            "需要 HEVC，「设备」页现在选的是 H.264"
+            "需要 HEVC，连接时的「画面」里现在选的是 H.264"
         } else {
             "小字和彩色文字更清楚，要双方显卡支持"
         };
@@ -1422,6 +1429,7 @@ impl Render for MainView {
         let _ = window;
         let page = self.state.read(cx).page;
         let content = match page {
+            Page::Home => self.home_page(cx),
             Page::Devices => self.devices_page(cx),
             Page::Screen => self.screen_page(cx),
             Page::Host => self.host_page(cx),
@@ -1474,7 +1482,9 @@ impl Render for MainView {
 
 fn page_name(p: Page) -> &'static str {
     match p {
-        Page::Devices => "设备",
+        Page::Home => "首页",
+        Page::Devices if uulan_core::P2P => "设备",
+        Page::Devices => "局域网",
         Page::Screen => "副屏",
         Page::Host => "本机",
         Page::Settings => "设置",

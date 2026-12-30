@@ -109,6 +109,7 @@ impl MainView {
             Some(code) => self.choose_code(code, window, cx),
             None => {
                 let saved = self.state.read(cx).cfg.host(&addr, port).cloned();
+                self.open_on_home(&addr, cx);
                 self.choose(((addr, port), saved), window, cx);
             }
         }
@@ -179,9 +180,12 @@ impl MainView {
     fn rows(&self, cx: &App) -> Vec<Row> {
         let s = self.state.read(cx);
         let mut rows = Vec::new();
-        // (Those reached through FastPeer are in 我的设备.)
-        let elsewhere = |d: &uulan_core::devices::Device| d.saved.iter().any(|i| node_of(&s.cfg.hosts[*i].addr).is_some());
-        for d in s.devices().into_iter().filter(|d| !elsewhere(d)) {
+        for mut d in s.devices() {
+            // (What is saved for one reached through FastPeer belongs to 首页.)
+            d.saved.retain(|i| node_of(&s.cfg.hosts[*i].addr).is_none());
+            if d.saved.is_empty() && d.found.is_empty() {
+                continue;
+            }
             let found = d.found.first().map(|i| &s.found[*i]);
             let saved: Vec<(String, u16)> = d.saved.iter().map(|i| (s.cfg.hosts[*i].addr.clone(), s.cfg.hosts[*i].port)).collect();
             let at = d.target(&s.cfg.hosts, &s.found);
@@ -246,8 +250,6 @@ impl MainView {
 
     pub(super) fn devices_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        // First, since they can be reached from anywhere.
-        let mine = self.my_devices_block(self.target.clone().as_ref(), cx);
         let (far, near): (Vec<Row>, Vec<Row>) = self.rows(cx).into_iter().partition(|r| r.far);
         let s = self.state.read(cx);
         let scanning = s.scanning;
@@ -256,7 +258,8 @@ impl MainView {
             _ if s.looked => "没有搜到其他电脑，对方要开着 FastRemote",
             _ => "正在找其他电脑…",
         });
-        let name = self.target.as_ref().map(|(a, p)| {
+        // (One of 首页 has its form there.)
+        let name = self.target.as_ref().filter(|(a, _)| node_of(a).is_none() || !s.remote.available).map(|(a, p)| {
             let row = near.iter().chain(&far).find(|r| r.picked);
             row.map_or_else(|| self.name_of(a, *p, cx), |r| r.name.clone())
         });
@@ -311,7 +314,6 @@ impl MainView {
         }
         v_flex()
             .gap_5()
-            .children(mine)
             .child(v_flex().gap_2().child(head(false).child(h_flex().gap_4().child(type_ip).child(refresh))).child(lan))
             .when(uulan_core::P2P, |d| d.child(v_flex().gap_2().child(head(true).when(!nothing, |d| d.child(where_))).child(internet)))
             .when_some(name, |d, name| {
@@ -383,7 +385,7 @@ impl MainView {
             }))
     }
 
-    fn connect_form(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn connect_form(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.state.read(cx);
         let theme = cx.theme().clone();
         let target = self.target.clone();

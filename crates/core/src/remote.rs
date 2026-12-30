@@ -91,11 +91,20 @@ pub struct Book {
     pub hosts: Vec<Paired>,
     /// Devices that may control this one.
     pub viewers: Vec<Paired>,
+    /// Computers of the account connected to unpaired, with the key each had the first time: only
+    /// the gateway says whose key it is, so another one is not taken without asking.
+    pub seen: Vec<Paired>,
 }
 
 impl Book {
     pub fn host(&self, node: &str) -> Option<&Paired> {
         self.hosts.iter().find(|p| p.node == node)
+    }
+
+    /// The key `node` has to have, if it was met before.
+    fn key_of(&self, node: &str) -> Option<Key> {
+        let seen = self.seen.iter().find(|p| p.node == node);
+        self.host(node).or(seen).and_then(|p| unhex(&p.key))
     }
 
     pub fn viewer(&self, key: &Key) -> Option<&Paired> {
@@ -421,6 +430,21 @@ static WANTS_PAIRING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// said so.
 pub fn needs_pairing(node: &str) -> bool {
     book().host(node).is_none() && (account_info().is_none() || WANTS_PAIRING.lock().unwrap().iter().any(|n| n == node))
+}
+
+/// Nodes that turned up with another key than they had before, and weren't connected to.
+static NEW_KEYS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub fn new_keys() -> Vec<String> {
+    NEW_KEYS.lock().unwrap().clone()
+}
+
+/// The person says that it is their computer, with a new key (installed again, say): the next
+/// connect takes the one it has then.
+pub fn trust_new_key(node: &str) -> Result<(), String> {
+    update_book(|b| b.seen.retain(|p| p.node != node))?;
+    NEW_KEYS.lock().unwrap().retain(|n| n != node);
+    Ok(())
 }
 
 /// Where an account signs in: the login site, the gateway that takes its tokens and that
@@ -905,25 +929,44 @@ pub(crate) fn call_here(node: &str, expected: Option<&Key>, hello: &[u8]) -> Res
 
 /// Opens a session with a paired computer to control it: the session and its control stream.
 /// One of this account's computers needs no pairing: the gateway gives its key, and it lets in the
-/// devices of its account (unless it was set to want pairing, and says so).
+/// devices of its account (unless it was set to want pairing, and says so). That key is kept, and
+/// has to be the same from then on.
 pub fn dial(node: &str) -> Result<(Session, engine::Stream), String> {
-    let key = book().host(node).and_then(|p| unhex(&p.key));
-    if key.is_none() && needs_pairing(node) {
+    let known = book();
+    let (paired, key) = (known.host(node).is_some(), known.key_of(node));
+    if !paired && needs_pairing(node) {
         return Err(format!("还没有和「{node}」配对"));
     }
-    let s = call(node, key.as_ref(), Purpose::Control)?;
+    // (Said at once, or by the session's end. In words by then, also from another process's engine.)
+    let checked = |why: String| {
+        if paired || why != explain(node, engine::EKEY, "") {
+            return why;
+        }
+        let mut l = NEW_KEYS.lock().unwrap();
+        if !l.iter().any(|n| n == node) {
+            l.push(node.into());
+        }
+        format!("「{node}」的设备密钥和以前不同，连接已中止，密码没有发出去。那台电脑重装过 FastRemote 的话，在「首页」点「信任新密钥」再连；否则可能有人冒充它")
+    };
+    let s = call(node, key.as_ref(), Purpose::Control).map_err(checked)?;
     let control = open_channels(&s).map_err(|c| explain(node, c, ""))?;
     if let Err(why) = reached(node, &s, ON_OPEN, Duration::from_secs(30)) {
         if s.info().close_code == CLOSE_UNPAIRED {
             let _ = update_book(|b| b.hosts.retain(|p| p.node != node));
-            if key.is_none() {
+            if !paired {
                 WANTS_PAIRING.lock().unwrap().push(node.into());
                 return Err(format!("「{node}」设置了同一账号的设备也要先配对。请再点一次连接，先配对"));
             }
         }
-        return Err(why);
+        return Err(checked(why));
     }
     WANTS_PAIRING.lock().unwrap().retain(|n| n != node);
+    NEW_KEYS.lock().unwrap().retain(|n| n != node);
+    if let (None, Some(k)) = (key, s.info().peer_key) {
+        if let Err(e) = update_book(|b| put(&mut b.seen, Paired { key: hex(&k), node: node.into(), name: String::new(), added: crate::config::unix_now() })) {
+            crate::crumb(&format!("remote: the key of {node} was not kept: {e}"));
+        }
+    }
     Ok((s, control))
 }
 
@@ -982,7 +1025,11 @@ pub fn pair(node: &str, step: impl Fn(PairStep), typed: Receiver<String>) -> Res
             return Err(explain(node, engine::ETIMEDOUT, ""));
         }
     }
-    update_book(|b| put(&mut b.hosts, Paired { key: hex(&key), node: node.into(), name: String::new(), added: crate::config::unix_now() }))?;
+    update_book(|b| {
+        b.seen.retain(|p| p.node != node);
+        put(&mut b.hosts, Paired { key: hex(&key), node: node.into(), name: String::new(), added: crate::config::unix_now() })
+    })?;
+    NEW_KEYS.lock().unwrap().retain(|n| n != node);
     s.close(0, "paired", Duration::from_millis(300));
     Ok(())
 }
@@ -1295,6 +1342,19 @@ mod tests {
         let long = "A".repeat(31);
         assert_eq!(viewer_node(&long).len(), 31);
         assert!(check_node(&viewer_node(&long)).is_ok());
+    }
+
+    #[test]
+    fn a_computer_keeps_the_key_it_was_met_with() {
+        let p = |key: [u8; 32], node: &str| Paired { key: hex(&key), node: node.into(), ..Default::default() };
+        let mut b = Book { hosts: vec![p([1; 32], "NodeNumber1")], ..Default::default() };
+        put(&mut b.seen, p([2; 32], "NodeNumber2"));
+        put(&mut b.seen, p([3; 32], "NodeNumber1"));
+        assert_eq!(b.key_of("NodeNumber1"), Some([1; 32]), "the one that people compared a code for");
+        assert_eq!(b.key_of("NodeNumber2"), Some([2; 32]));
+        assert_eq!(b.key_of("NodeNumber3"), None);
+        // A file from before has none, and is read all the same.
+        assert_eq!(serde_json::from_str::<Book>(r#"{"node":"NodeNumber1"}"#).unwrap().seen, []);
     }
 
     #[test]

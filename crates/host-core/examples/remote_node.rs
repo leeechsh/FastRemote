@@ -13,6 +13,7 @@
 //!   remote_node view DIR NODE SECONDS [KBPS] one line a minute, then what it all came to (after the
 //!                                            first 5 s; with NO_FILES set, it sends none before)
 //!   remote_node guess DIR NODE               six wrong passwords, then the right one
+//!   remote_node trust DIR NODE               connects, takes the new key if it has one, connects
 //!   remote_node lan  DIR ADDR SECONDS [KBPS] the same over the local network
 //!
 //! The engine library belongs next to the program. A DIR is one device: its key and pairings.
@@ -82,6 +83,7 @@ fn main() {
         },
         "pair" => pair(arg(2)),
         "view" => view(&format!("fastpeer:{}", arg(2)), &dir, number(3, 60), number(4, 80_000) as u32),
+        "trust" => trust(arg(2)),
         "guess" => guess(&format!("fastpeer:{}", arg(2))),
         "lan" => view(arg(2), &dir, number(3, 60), number(4, 80_000) as u32),
         a => panic!("what is {a}?"),
@@ -357,6 +359,19 @@ fn params(kbps: u32) -> Params {
         sharp_pointer: false,
         resume_privacy: false,
     }
+}
+
+fn trust(node: &str) {
+    let once = |what: &str| {
+        let r = net::connect(&format!("fastpeer:{node}"), DEFAULT_PORT, &params(20_000));
+        println!("{what} {} new keys {:?}", r.err().map_or("CONNECTED".into(), |e| e.to_string()), remote::new_keys());
+    };
+    once("FIRST");
+    if !remote::new_keys().is_empty() {
+        remote::trust_new_key(node).unwrap();
+        once("TRUSTED");
+    }
+    println!("DONE");
 }
 
 /// Wrong passwords one after the other, then the right one.

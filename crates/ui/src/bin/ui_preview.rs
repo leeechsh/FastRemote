@@ -377,15 +377,20 @@ fn main() {
             viewers: vec![device("b", "Studio-Mac-90ab", "studio-mac")],
             ..Default::default()
         };
-        let book = Book { node: "DESKTOP-PC-1a2b".into(), allow: true, pair_only: false, hosts: vec![device("a", "Office-PC-3c4d", "")], viewers: Vec::new() };
-        let view = uulan_ui::RemoteView { mates: Vec::new(), available: true, gateway: Some("vpn.example.com".into()), book, login: Status::default(), host, account: None, token_ended: false };
+        let book = Book { node: "DESKTOP-PC-1a2b".into(), allow: true, pair_only: false, hosts: vec![device("a", "Office-PC-3c4d", "")], ..Default::default() };
+        let view = uulan_ui::RemoteView { mates: Vec::new(), new_keys: Vec::new(), available: true, gateway: Some("vpn.example.com".into()), book, login: Status::default(), host, account: None, token_ended: false };
         // The login: 0 a FastPeer configuration, 1 none, 2 signing in, 3 an account,
         // 4 none any more: an earlier version had one with a token.
-        let states: [(Page, &str, bool, Option<PairStep>, u8); 14] = [
-            (Page::Devices, "home-account", false, None, 3),
-            (Page::Devices, "home-empty", false, None, 3),
-            (Page::Devices, "home-signed-out", false, None, 1),
-            (Page::Devices, "home-signing-in", false, None, 2),
+        let states: [(Page, &str, bool, Option<PairStep>, u8); 19] = [
+            (Page::Home, "home-account", false, None, 3),
+            (Page::Home, "home-open", false, None, 3),
+            (Page::Home, "home-offline", false, None, 3),
+            (Page::Home, "home-new-key", false, None, 3),
+            (Page::Home, "home-off", false, None, 3),
+            (Page::Home, "home-gateway", false, None, 0),
+            (Page::Home, "home-empty", false, None, 3),
+            (Page::Home, "home-signed-out", false, None, 1),
+            (Page::Home, "home-signing-in", false, None, 2),
             (Page::Host, "request", true, None, 3),
             (Page::Host, "host-remote", false, None, 3),
             (Page::Settings, "settings-remote", false, None, 0),
@@ -393,11 +398,11 @@ fn main() {
             (Page::Settings, "settings-token-ended", false, None, 4),
             (Page::Settings, "settings-signing-in", false, None, 2),
             (Page::Settings, "settings-account", false, None, 3),
-            (Page::Devices, "pair-calling", false, Some(PairStep::Calling), 3),
-            (Page::Devices, "pair-code", false, Some(PairStep::TypeCode(1)), 3),
-            (Page::Devices, "pair-waiting", false, Some(PairStep::Waiting), 3),
+            (Page::Home, "pair-calling", false, Some(PairStep::Calling), 3),
+            (Page::Home, "pair-code", false, Some(PairStep::TypeCode(1)), 3),
+            (Page::Home, "pair-waiting", false, Some(PairStep::Waiting), 3),
         ];
-        let (tall, _) = cx
+        let (tall, tall_view) = cx
             .update(|cx| {
                 gpui_kit::open_window(
                     WindowOptions {
@@ -449,7 +454,18 @@ fn main() {
                     // saved), one connected to by name that is no longer paired, and one the
                     // account has that this computer never met.
                     s.cfg.hosts.retain(|h| uulan_core::config::node_of(&h.addr).is_none());
-                    if name == "home-account" {
+                    s.host_peer = None;
+                    s.message = None;
+                    if name == "home-off" {
+                        (s.host_on, s.remote.book.allow) = (false, false);
+                    }
+                    if name == "home-offline" {
+                        s.set_message(true, "「LABWIN-0d6e75」不在线：请确认那台电脑开着，上面的 FastRemote 在运行并且已经登录");
+                    }
+                    if name == "home-new-key" {
+                        s.remote.new_keys = vec!["Studio-Mac-5e6f".into()];
+                    }
+                    if name.starts_with("home-") && name != "home-empty" {
                         s.remote.book.hosts = vec![device("a", "Office-PC-3c4d", "办公室的电脑"), device("c", "LABWIN-0d6e75", "")];
                         // The account's other computers, as the site tells: one also paired, one new.
                         s.remote.mates = [("LABWIN-0d6e75", "LabWin"), ("Studio-Mac-5e6f", "工作室的 Mac")]
@@ -471,6 +487,12 @@ fn main() {
                     cx.notify();
                 })
             });
+            if page == Page::Home {
+                cx.update_window(tall, |_, window, cx| {
+                    tall_view.update(cx, |v, cx| v.show_mine(matches!(name, "home-open" | "home-offline").then_some("LABWIN-0d6e75"), name == "home-open", window, cx))
+                })
+                .unwrap();
+            }
             cx.run_until_parked();
             cx.update_window(tall, |_, window, cx| window.render_frame(cx)).unwrap();
             let path = format!("{out}/ui-{name}-dark.png");
