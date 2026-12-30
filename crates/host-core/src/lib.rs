@@ -10,7 +10,8 @@
 //! - `guess`: makes trying passwords slow.
 //! - [`udp`]: video/audio out (paced, NACK repair, small packets), input/ping/telemetry in.
 //! - `inject`: the viewer's input, injected on a thread of its own.
-//! - [`adapt`]: pacing, frame rate / bitrate and resolution steps from the viewer's reports.
+//! - [`adapt`]: pacing, frame rate / bitrate and resolution steps from the viewer's reports; the
+//!   bitrate for a viewer far away.
 //! - [`regions`]: region updates: what each capture becomes and which encoder gets it.
 //! - [`screens`]: which display the picture comes from while displays come and go.
 //! - [`stream`]: stream size from the display, the request, the viewer's window.
@@ -22,6 +23,11 @@
 //! - [`telemetry_log`]: the JSONL log of every interval and change (for tuning and the self-test).
 
 pub mod adapt;
+#[cfg(feature = "p2p")]
+mod door;
+#[cfg(not(feature = "p2p"))]
+#[path = "no_door.rs"]
+mod door;
 mod guess;
 pub mod hello;
 mod inject;

@@ -15,15 +15,13 @@
 //! direction with its own key. The host says nothing that depends on the password before the viewer
 //! has proved it knows it. A refusal may come unsealed at any point before that.
 
-use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
-use ring::rand::SecureRandom;
-use ring::{digest, hkdf, hmac};
+use crate::crypt::{self, Aead, Prk, Rng};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
 
 pub const SECURE_VERSION: u8 = 1;
-pub(crate) const TAG: usize = 16;
+pub(crate) use crate::crypt::TAG;
 /// A sealed UDP packet: the 8-byte header as it is, a counter, the rest sealed, the tag.
 pub const PACKET_OVERHEAD: usize = 8 + TAG;
 const NONCE: usize = 16;
@@ -39,8 +37,8 @@ impl Half {
     pub fn new(password: &[u8], host: bool) -> Half {
         let (viewer_id, host_id) = (Identity::new(b"uulan viewer"), Identity::new(b"uulan host"));
         let pw = Password::new(password);
-        let start = if host { Spake2::<Ed25519Group>::start_b } else { Spake2::<Ed25519Group>::start_a };
-        let (state, half) = start(&pw, &viewer_id, &host_id);
+        let start = if host { Spake2::<Ed25519Group>::start_b_with_rng } else { Spake2::<Ed25519Group>::start_a_with_rng };
+        let (state, half) = start(&pw, &viewer_id, &host_id, Rng);
         Half { state, mine: [&[SECURE_VERSION][..], &half].concat(), host }
     }
 
@@ -58,14 +56,14 @@ impl Half {
         let shared = self.state.finish(&theirs[1..]).ok()?;
         // Bound to everything said so far.
         let (viewer, host) = if self.host { (theirs, &self.mine[..]) } else { (&self.mine[..], theirs) };
-        let said = digest::digest(&digest::SHA256, &[&(viewer.len() as u32).to_le_bytes(), viewer, host].concat());
-        Some(Keys(hkdf::Salt::new(hkdf::HKDF_SHA256, said.as_ref()).extract(&shared)))
+        let said = crypt::sha256(&[&(viewer.len() as u32).to_le_bytes(), viewer, host].concat());
+        Some(Keys(Prk::extract(&said, &shared)))
     }
 }
 
 /// What every key of a session comes from.
 #[derive(Clone)]
-pub struct Keys(hkdf::Prk);
+pub struct Keys(Prk);
 
 impl std::fmt::Debug for Keys {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -97,11 +95,7 @@ impl Side {
 
 impl Keys {
     fn derive(&self, label: &[&[u8]]) -> [u8; 32] {
-        let mut key = [0u8; 32];
-        let okm = self.0.expand(label, &AES_256_GCM).expect("one key long");
-        // (Filled as an AEAD key's length: 32 bytes.)
-        okm.fill(&mut key).expect("one key long");
-        key
+        self.0.expand(label)
     }
 
     fn pair(&self, what: &[&[u8]], side: Side) -> (Sealer, Opener) {
@@ -125,17 +119,16 @@ impl Keys {
         let nonce = random_nonce();
         let mut m = token.to_le_bytes().to_vec();
         m.extend_from_slice(&nonce);
-        let proof = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, &self.derive(&[b"uulan file hello"])), &m);
-        m.extend_from_slice(proof.as_ref());
+        let proof = crypt::hmac(&self.derive(&[b"uulan file hello"]), &m);
+        m.extend_from_slice(&proof);
         (m, FileNonce(nonce))
     }
 
     /// The host's check of it.
     pub fn check_file_hello(&self, body: &[u8]) -> Option<FileNonce> {
         let (m, proof) = body.split_at_checked(4 + NONCE)?;
-        let key = hmac::Key::new(hmac::HMAC_SHA256, &self.derive(&[b"uulan file hello"]));
-        hmac::verify(&key, m, proof).ok()?;
-        Some(FileNonce(m[4..].try_into().unwrap()))
+        let ok = crypt::hmac_is(&self.derive(&[b"uulan file hello"]), m, proof);
+        ok.then(|| FileNonce(m[4..].try_into().unwrap()))
     }
 
     /// A file connection has keys of its own, from a nonce of each side.
@@ -166,7 +159,7 @@ impl Default for FileNonce {
 /// From the system's random numbers.
 pub fn random<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];
-    ring::rand::SystemRandom::new().fill(&mut b).expect("the system's random numbers");
+    crypt::fill(&mut b);
     b
 }
 
@@ -174,25 +167,21 @@ fn random_nonce() -> [u8; NONCE] {
     random()
 }
 
-fn nonce(n: u64) -> Nonce {
-    let mut b = [0u8; NONCE_LEN];
+fn nonce(n: u64) -> crypt::Nonce {
+    let mut b = [0u8; 12];
     b[4..].copy_from_slice(&n.to_le_bytes());
-    Nonce::assume_unique_for_key(b)
-}
-
-fn aead(key: &[u8; 32]) -> LessSafeKey {
-    LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).expect("32 bytes"))
+    b
 }
 
 /// Seals with one key; every message gets the next number, whichever thread sends it.
 pub struct Sealer {
-    key: LessSafeKey,
+    key: Aead,
     next: AtomicU64,
 }
 
 impl Sealer {
     fn new(key: &[u8; 32]) -> Sealer {
-        Sealer { key: aead(key), next: AtomicU64::new(0) }
+        Sealer { key: Aead::new(key), next: AtomicU64::new(0) }
     }
 
     /// `packet` (a UDP packet with its 8-byte header) sealed, into `out`.
@@ -203,15 +192,15 @@ impl Sealer {
         out.extend_from_slice(header);
         out.extend_from_slice(&n.to_le_bytes());
         out.extend_from_slice(body);
-        let tag = self.key.seal_in_place_separate_tag(nonce(n), Aad::from(header), &mut out[16..]).expect("a short packet");
-        out.extend_from_slice(tag.as_ref());
+        let tag = self.key.seal(nonce(n), header, &mut out[16..]);
+        out.extend_from_slice(&tag);
     }
 
     /// A `frame_msg` sealed; sent in the order they were sealed in.
     pub(crate) fn message(&self, mut frame: Vec<u8>) -> Vec<u8> {
         let n = self.next.fetch_add(1, Relaxed);
-        let tag = self.key.seal_in_place_separate_tag(nonce(n), Aad::empty(), &mut frame[4..]).expect("a short message");
-        frame.extend_from_slice(tag.as_ref());
+        let tag = self.key.seal(nonce(n), &[], &mut frame[4..]);
+        frame.extend_from_slice(&tag);
         let len = (frame.len() - 4) as u32;
         frame[..4].copy_from_slice(&len.to_le_bytes());
         frame
@@ -220,14 +209,14 @@ impl Sealer {
 
 /// Opens what the other side's `Sealer` sealed.
 pub struct Opener {
-    key: LessSafeKey,
+    key: Aead,
     next: u64,
     seen: Window,
 }
 
 impl Opener {
     fn new(key: &[u8; 32]) -> Opener {
-        Opener { key: aead(key), next: 0, seen: Window::default() }
+        Opener { key: Aead::new(key), next: 0, seen: Window::default() }
     }
 
     /// The packet as it was, in place. None: not from the other side, changed on the way, or one
@@ -241,7 +230,7 @@ impl Opener {
             return None;
         }
         let header: [u8; 8] = p[..8].try_into().unwrap();
-        let len = self.key.open_in_place(nonce(n), Aad::from(header), &mut p[16..]).ok()?.len();
+        let len = self.key.open(nonce(n), &header, &mut p[16..])?;
         self.seen.add(n);
         // The header again, right before what follows it.
         p[8..16].copy_from_slice(&header);
@@ -249,7 +238,7 @@ impl Opener {
     }
 
     pub(crate) fn message(&mut self, mut body: Vec<u8>) -> Option<Vec<u8>> {
-        let len = self.key.open_in_place(nonce(self.next), Aad::empty(), &mut body).ok()?.len();
+        let len = self.key.open(nonce(self.next), &[], &mut body)?;
         self.next += 1;
         body.truncate(len);
         Some(body)

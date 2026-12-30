@@ -12,6 +12,11 @@ build = "build.rs"
 name = "uulan"
 path = "src/main.rs"
 
+[features]
+# 外网直连 by a code (设备码), upstream's way to other networks. FastRemote has FastPeer for that:
+# not built, and not shown (`uulan_core::P2P`).
+p2p = ["uulan-core/p2p", "uulan-host-core/p2p"]
+
 [dependencies]
 anyhow = "1"
 socket2 = "0.5"

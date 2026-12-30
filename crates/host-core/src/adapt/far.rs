@@ -50,6 +50,11 @@ const PROBE_MAX_KBPS: f64 = 200_000.0;
 /// Between trains, once the first ones are through; longer while they show nothing new.
 const PROBE_EVERY_US: u64 = 5_000_000;
 const PROBE_SELDOM_US: u64 = 30_000_000;
+/// After the first train that didn't get through as fast as it was sent, or was torn apart: that may
+/// have been the moment.
+const PROBE_AGAIN_US: u64 = 300_000;
+/// So many trains at most so soon after each other because one said nothing.
+const PROBES_AT_START: u32 = 4;
 /// After the link was full right after a train said it wasn't (some let a short burst through at any
 /// speed): that long without.
 const PROBE_FOOLED_US: u64 = 60_000_000;
@@ -130,6 +135,8 @@ pub struct FarLink {
     /// What a train last raised the bitrate to, and when; and trains in a row that got less through.
     raised: (f64, u64),
     less: u32,
+    /// What that first train got through (kbit/s).
+    first: Option<f64>,
     /// The first cut was a guess: a train is to say what the link carries.
     unsure: bool,
     /// It was a big one (`Adaptation::starts_anew`).
@@ -185,6 +192,7 @@ impl FarLink {
             train_every_us: PROBE_EVERY_US,
             raised: (0.0, 0),
             less: 0,
+            first: None,
             unsure: false,
             anew: false,
             lately: 0.0,
@@ -256,13 +264,19 @@ impl FarLink {
         let Some((_, aim, _)) = self.train.take_if(|(id, _, _)| *id == t.id) else { return };
         self.unsure = false;
         let sent = (aim * PROBE_PACE).min(PROBE_MAX_KBPS);
-        let got = t.bytes as f64 * 8_000.0 / t.span_us.max(1) as f64;
+        let mut got = t.bytes as f64 * 8_000.0 / t.span_us.max(1) as f64;
         // Many lost say nothing, unless the rest came much slower too: more than a narrow link holds.
         let lost = t.got * 5 < t.count * 4 && (t.got < 5 || got > sent * 0.6);
         if lost || t.span_us == 0 || self.in_vain > 0 {
+            if self.starting && self.trains < PROBES_AT_START {
+                self.next_train_us = now_us + PROBE_AGAIN_US;
+            }
             return;
         }
         let all = got > sent * 0.85;
+        let sure = all || self.first.is_some();
+        // (A train can only be held up, never sped up: the better one is right.)
+        got = got.max(self.first.unwrap_or(0.0));
         // (Room for the queue of a key frame to empty.)
         let fits = if all { aim } else { got * 0.8 };
         let old = self.kbps;
@@ -295,11 +309,16 @@ impl FarLink {
             self.next_train_us = now_us;
             return;
         }
+        if self.starting && !sure {
+            self.first = Some(got);
+            self.next_train_us = now_us + PROBE_AGAIN_US;
+            return;
+        }
         self.full_at = if all { f64::INFINITY } else { got.max(self.kbps) };
         (self.carried, self.again) = (got.max(self.kbps), false);
         self.starting = false;
         self.hold_until_us = self.hold_until_us.max(now_us + self.hold_us);
-        let new = (self.kbps - old).abs() > old * 0.1;
+        let new = self.first.take().is_some() || (self.kbps - old).abs() > old * 0.1;
         self.train_every_us = if new { PROBE_EVERY_US } else { (self.train_every_us * 2).min(PROBE_SELDOM_US) };
         self.next_train_us = now_us + self.train_every_us;
     }
@@ -703,8 +722,14 @@ mod tests {
         let kbps = far.probe(0).unwrap();
         far.on_train(&train(kbps, 15.0), 50_000);
         assert!((11_000..14_000).contains(&far.kbps()), "{}", far.kbps());
+        // One more to be sure, also when that one is held up.
+        assert_eq!(far.probe(100_000), None);
+        let kbps = far.probe(50_000 + PROBE_AGAIN_US).unwrap();
+        far.on_train(&train(kbps, 4.0), 400_000);
+        assert!((11_000..14_000).contains(&far.kbps()), "{}", far.kbps());
+        assert_eq!(far.probe(400_000 + PROBE_AGAIN_US), None);
         // It got wider: found while the screen is still.
-        let at = 50_000 + PROBE_EVERY_US;
+        let at = 400_000 + PROBE_EVERY_US;
         let kbps = far.probe(at).unwrap();
         far.on_train(&train(kbps, 100.0), at + 50_000);
         assert!(far.kbps() > 20_000, "{}", far.kbps());
@@ -717,11 +742,24 @@ mod tests {
         let kbps = far.probe(at + 1_100_000).unwrap();
         far.on_train(&train(kbps, 5.0), at + 1_150_000);
         assert!(far.kbps() < 5_000, "{}", far.kbps());
+        // Only the first train was held up.
+        let mut far = FarLink::new(40_000, 50_000, 0);
+        let kbps = far.probe(0).unwrap();
+        far.on_train(&train(kbps, 10.0), 50_000);
+        let kbps = far.probe(50_000 + PROBE_AGAIN_US).unwrap();
+        far.on_train(&train(kbps, 200.0), 400_000);
+        assert!(far.kbps() > 20_000, "{}", far.kbps());
         // Too much of it lost: says nothing.
         let mut far = FarLink::new(40_000, 50_000, 0);
         let kbps = far.probe(0).unwrap();
         far.on_train(&Train { got: 30, ..train(kbps, 200.0) }, 50_000);
         assert_eq!(far.kbps(), START_KBPS);
+        // Asked again soon, but not for ever.
+        let again = (1..20).filter(|i| {
+            let at = i * 400_000;
+            far.probe(at).inspect(|p| far.on_train(&Train { got: 1, span_us: 0, ..train(*p, 200.0) }, at + 50_000)).is_some()
+        });
+        assert_eq!(again.collect::<Vec<_>>(), [1, 2, 3, 16]);
     }
 
     #[test]

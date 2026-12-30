@@ -170,6 +170,8 @@ pub struct HelloAck {
     /// Its addresses on private networks that reach beyond the LAN: where the viewer looks for it
     /// when it isn't here.
     pub far: Vec<std::net::Ipv4Addr>,
+    /// Its door for viewers from other networks, if that is open (外网直连).
+    pub door: uulan_core::known::DoorAt,
 }
 
 impl HelloAck {
@@ -195,6 +197,7 @@ impl HelloAck {
         for a in &self.far {
             w.bytes(&a.octets());
         }
+        w.str8(&self.door.id).str8(&self.door.relay);
         w.0
     }
 }

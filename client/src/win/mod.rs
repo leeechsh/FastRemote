@@ -26,13 +26,12 @@ use crate::net::{now_us, AudioQueue, Client, Frame, InputSender, Stats};
 use crate::session::{SessionCtl, SessionEnd, SessionRequest};
 use anyhow::{Context, Result};
 use std::collections::VecDeque;
-use std::fs::{File, OpenOptions};
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, AtomicUsize, Ordering::Acquire, Ordering::AcqRel, Ordering::Relaxed, Ordering::Release};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use uulan_core::logfile::{self, LogFile};
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, EXCEPTION_ACCESS_VIOLATION, GENERIC_WRITE, HANDLE, HMODULE, HWND, LPARAM,
@@ -56,8 +55,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, PostMessageW, MB_ICONERROR, MB_OK, WM_APP};
 
-/// Viewer sessions running now (each has its own window and threads; client.log is started
-/// afresh by the first).
+/// Viewer sessions running now (each has its own window and threads; the time in client.log counts
+/// from the first).
 static OPEN_SESSIONS: AtomicU32 = AtomicU32::new(0);
 
 /// Thread IDs captured for lock-free VEH crash reporting across concurrent sessions.
@@ -525,7 +524,7 @@ fn watchdog(shared: &Shared, hwnd: isize) {
 
 struct LogState {
     start: Instant,
-    file: Option<File>,
+    file: Option<LogFile>,
 }
 
 static CLIENT_LOG: OnceLock<Mutex<LogState>> = OnceLock::new();
@@ -537,7 +536,7 @@ fn log_path() -> Option<PathBuf> {
 }
 
 /// Opens client.log and crash.log for a session under the log lock so simultaneous session
-/// starts never race to truncate each other's logs. Returns the count of already-running sessions.
+/// starts never race for it. Returns the count of already-running sessions.
 fn log_session_open() -> u32 {
     VEH_REGISTERED.get_or_init(|| unsafe {
         let _ = AddVectoredExceptionHandler(1, Some(veh_handler));
@@ -559,12 +558,12 @@ fn log_session_open() -> u32 {
         open_crash_log();
     }
     g.start = Instant::now();
-    g.file = log_path().and_then(|p| {
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        OpenOptions::new().create(true).write(true).truncate(true).open(p).ok()
-    });
+    if g.file.is_none() {
+        g.file = log_path().map(|p| LogFile::open(&p, logfile::TEXT));
+    }
+    if let Some(f) = g.file.as_mut() {
+        f.line(&format!("---- uulan {}", env!("CARGO_PKG_VERSION")));
+    }
     others
 }
 
@@ -573,8 +572,7 @@ pub(crate) fn log_crumb(msg: &str) {
     if let Ok(mut g) = state.lock() {
         let ms = g.start.elapsed().as_millis();
         if let Some(f) = g.file.as_mut() {
-            let _ = writeln!(f, "[{ms:6}ms] {msg}");
-            let _ = f.flush();
+            f.line(&format!("[{ms:6}ms] {msg}"));
         }
     }
 }

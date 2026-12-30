@@ -222,20 +222,31 @@ fn stop_service(svc: &Sc) {
     }
 }
 
+/// Runs one of Windows' own tools. By its full path: by its name, one of that name lying next to
+/// this program would run instead, with this program's rights.
+fn system_tool(name: &str, args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) {
+    use std::os::windows::process::CommandExt;
+    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buf = [0u16; 260];
+    let n = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
+    if n == 0 || n >= buf.len() {
+        return;
+    }
+    let _ = std::process::Command::new(PathBuf::from(String::from_utf16_lossy(&buf[..n])).join(name))
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW.0)
+        // Not into the setup program's details list: its text is in the OEM code page.
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
 const FIREWALL_RULE: &str = "FastRemote 被控服务";
 
 /// A process in the background gets no firewall prompt: allow the installed exe in (private and
 /// domain networks, like the prompt's default; not public ones).
 fn firewall(add: bool) {
-    use std::os::windows::process::CommandExt;
-    let netsh = |args: Vec<String>| {
-        let _ = std::process::Command::new("netsh")
-            .args(args)
-            .creation_flags(CREATE_NO_WINDOW.0)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    };
+    let netsh = |args: Vec<String>| system_tool("netsh.exe", args);
     let base = |verb: &str| vec!["advfirewall".into(), "firewall".into(), verb.into(), "rule".into(), format!("name={FIREWALL_RULE}")];
     netsh(base("delete"));
     if add {
@@ -592,6 +603,10 @@ unsafe fn spawn_system_host(sid: u32) -> Result<HANDLE> {
 /// The signed-in user at the console (None at the sign-in screen).
 pub struct UserToken(pub HANDLE);
 
+// (A handle of the process, for any of its threads.)
+unsafe impl Send for UserToken {}
+unsafe impl Sync for UserToken {}
+
 impl Drop for UserToken {
     fn drop(&mut self) {
         unsafe {
@@ -604,11 +619,12 @@ impl UserToken {
     /// This thread acts as that user (files, folders) until the result is dropped.
     pub fn impersonate(&self) -> windows::core::Result<Impersonating> {
         unsafe { windows::Win32::Security::ImpersonateLoggedOnUser(self.0) }?;
-        Ok(Impersonating)
+        Ok(Impersonating(std::marker::PhantomData))
     }
 }
 
-pub struct Impersonating;
+/// Of this thread, so not to be sent to another.
+pub struct Impersonating(std::marker::PhantomData<*const ()>);
 
 impl Drop for Impersonating {
     fn drop(&mut self) {
@@ -631,11 +647,18 @@ pub fn user_token() -> Option<UserToken> {
 }
 
 /// %APPDATA%\uulan of the console user: their config.json, and where the app and the system
-/// host talk.
-pub fn user_data_dir() -> Option<PathBuf> {
+/// host talk. For `f` this thread is that user: as SYSTEM, a link they put there would lead it to
+/// any file of the computer.
+fn in_user_data_dir<T>(f: impl FnOnce(&Path) -> T) -> Option<T> {
+    let t = user_token()?;
+    let dir = data_dir_of(&t)?;
+    let _user = t.impersonate().ok()?;
+    Some(f(&dir))
+}
+
+fn data_dir_of(t: &UserToken) -> Option<PathBuf> {
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{SHGetKnownFolderPath, FOLDERID_RoamingAppData, KF_FLAG_DEFAULT};
-    let t = user_token()?;
     unsafe {
         let p = SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, t.0).ok()?;
         let s = p.to_string().ok();
@@ -784,7 +807,7 @@ fn cache_path() -> PathBuf {
 
 /// The console user's config.json.
 pub(crate) fn user_config() -> Option<Config> {
-    let b = std::fs::read(user_data_dir()?.join("config.json")).ok()?;
+    let b = in_user_data_dir(|dir| std::fs::read(dir.join("config.json")))?.ok()?;
     serde_json::from_slice(&b).ok()
 }
 
@@ -793,7 +816,7 @@ fn host_config(cached: &mut Option<HostConfig>) -> HostConfig {
     let user = user_config().map(|c| c.host);
     match user {
         Some(h) => {
-            let changed = cached.as_ref().is_none_or(|c| c.port != h.port || c.password != h.password || c.enabled != h.enabled || c.web != h.web);
+            let changed = cached.as_ref() != Some(&h);
             if changed {
                 if let Ok(b) = serde_json::to_vec(&h) {
                     let _ = std::fs::write(cache_path(), b);
@@ -905,12 +928,15 @@ pub fn run_system_host() -> Result<()> {
         if let Err(e) = server.set_web(c.web && effective(c), &data_dir()) {
             log(format!("web: {e:#}"));
         }
+        if let Err(e) = server.set_p2p(c.found_by().filter(|_| effective(c)).as_ref()) {
+            log(format!("p2p: {e:#}"));
+        }
     };
     web(&cfg);
     let mut remote_error = String::new();
     // What this host signed for the app (an account's sign-in): the message, and the answer.
     let mut signed: Vec<(String, serde_json::Value, Instant)> = Vec::new();
-    let mut signed_in = user_data_dir().is_some();
+    let mut signed_in = user_token().is_some();
     // Someone already signed in when this host starts (the service restarted, an update): as if
     // they had just signed in.
     let mut grace_until = signed_in.then(|| Instant::now() + APP_GRACE);
@@ -934,20 +960,21 @@ pub fn run_system_host() -> Result<()> {
         if effective(&c) != effective(&cfg) {
             server.set_enabled(effective(&c));
         }
-        if (c.web, effective(&c)) != (cfg.web, effective(&cfg)) {
+        if (c.web, c.found_by(), effective(&c)) != (cfg.web, cfg.found_by(), effective(&cfg)) {
             web(&c);
         }
         cfg = c;
 
-        let dir = user_data_dir();
-        // At the sign-in screen: as it was.
-        if let Some(why) = dir.as_ref().and_then(|d| uulan_core::remote::follow(d).err()).filter(|w| *w != remote_error) {
+        // At the sign-in screen: as it was. (Read as that user, kept as this one.)
+        let followed = in_user_data_dir(uulan_core::remote::app_side).flatten().map_or(Ok(()), uulan_core::remote::follow_app);
+        if let Some(why) = followed.err().filter(|w| *w != remote_error) {
             log(format!("remote: {why}"));
             remote_error = why;
         }
         server.set_remote(effective(&cfg) && uulan_core::remote::book().allow);
-        if dir.is_some() != signed_in {
-            signed_in = dir.is_some();
+        let user = user_token().is_some();
+        if user != signed_in {
+            signed_in = user;
             grace_until = signed_in.then(|| Instant::now() + APP_GRACE);
             app_seen = false;
         }
@@ -966,63 +993,69 @@ pub fn run_system_host() -> Result<()> {
             server.set_accepting(follows, super::reason::APP_NOT_RUNNING);
         }
 
-        if let Some(dir) = dir {
+        if !signed_in {
+            continue;
+        }
+        signed.retain(|(.., at)| at.elapsed() < Duration::from_secs(30));
+        signed.drain(..signed.len().saturating_sub(4));
+        let answers: Vec<_> = signed.iter().map(|(m, a, _)| serde_json::json!({ "message": m, "answer": a })).collect();
+        let now = peer.lock().unwrap().clone();
+        let st = serde_json::json!({
+            "peer": now.as_ref().map(|p| &p.text),
+            "second_screen": now.as_ref().and_then(|p| p.second_screen.as_ref()),
+            "signed": answers,
+            "enabled": effective(&cfg),
+            "pid": std::process::id(),
+            "remote": uulan_core::remote::host_state(),
+            // Read by this user only (the folder is theirs): its key lets a process use this
+            // computer's device key for calls.
+            "proxy": proxy,
+            "time": crate::config::unix_now(),
+        });
+        let asked = in_user_data_dir(|dir| {
             let cmd = dir.join("service-cmd");
-            if let Ok(s) = std::fs::read_to_string(&cmd) {
+            let asked = std::fs::read_to_string(&cmd).ok();
+            if asked.is_some() {
                 let _ = std::fs::remove_file(&cmd);
-                for line in s.lines() {
-                    match line.split_whitespace().collect::<Vec<_>>()[..] {
-                        ["disconnect"] => server.disconnect(),
-                        ["second-screen", side] => {
-                            if let Some(side) = side.parse().ok().and_then(Side::from_code) {
-                                server.move_second_screen(side);
-                            }
-                        }
-                        ["pair", id, answer] => {
-                            if let Ok(id) = id.parse() {
-                                uulan_core::remote::answer_pairing(id, answer == "yes");
-                            }
-                        }
-                        ["unpair", key] => {
-                            if let Err(e) = uulan_core::remote::unpair_viewer(key) {
-                                log(format!("remote: {e}"));
-                            }
-                        }
-                        // Only messages of the login site: see account::signable.
-                        ["sign", message] => {
-                            let answer = match unhex(message) {
-                                Some(m) => match uulan_core::remote::sign_for_app(&m) {
-                                    Ok(sig) => serde_json::json!({ "signature": uulan_core::account::hex(&sig) }),
-                                    Err(e) => serde_json::json!({ "error": e }),
-                                },
-                                None => serde_json::json!({ "error": "不是十六进制" }),
-                            };
-                            signed.retain(|(m, ..)| m != message);
-                            signed.push((message.to_string(), answer, Instant::now()));
-                        }
-                        _ => {}
-                    }
-                }
             }
-            signed.retain(|(.., at)| at.elapsed() < Duration::from_secs(30));
-            signed.drain(..signed.len().saturating_sub(4));
-            let answers: Vec<_> = signed.iter().map(|(m, a, _)| serde_json::json!({ "message": m, "answer": a })).collect();
-            let now = peer.lock().unwrap().clone();
-            let st = serde_json::json!({
-                "peer": now.as_ref().map(|p| &p.text),
-                "second_screen": now.as_ref().and_then(|p| p.second_screen.as_ref()),
-                "signed": answers,
-                "enabled": effective(&cfg),
-                "pid": std::process::id(),
-                "remote": uulan_core::remote::host_state(),
-                // Read by this user only (the folder is theirs): its key lets a process use this
-                // computer's device key for calls.
-                "proxy": proxy,
-                "time": crate::config::unix_now(),
-            });
             let tmp = dir.join("service-status.json.tmp");
             if std::fs::write(&tmp, st.to_string()).is_ok() {
                 let _ = std::fs::rename(&tmp, dir.join("service-status.json"));
+            }
+            asked
+        });
+        for line in asked.flatten().iter().flat_map(|s| s.lines()) {
+            match line.split_whitespace().collect::<Vec<_>>()[..] {
+                ["disconnect"] => server.disconnect(),
+                ["second-screen", side] => {
+                    if let Some(side) = side.parse().ok().and_then(Side::from_code) {
+                        server.move_second_screen(side);
+                    }
+                }
+                ["pair", id, answer] => {
+                    if let Ok(id) = id.parse() {
+                        uulan_core::remote::answer_pairing(id, answer == "yes");
+                    }
+                }
+                ["unpair", key] => {
+                    if let Err(e) = uulan_core::remote::unpair_viewer(key) {
+                        log(format!("remote: {e}"));
+                    }
+                }
+                // Only messages of the login site: see account::signable. (The answer goes into the
+                // next status.)
+                ["sign", message] => {
+                    let answer = match unhex(message) {
+                        Some(m) => match uulan_core::remote::sign_for_app(&m) {
+                            Ok(sig) => serde_json::json!({ "signature": uulan_core::account::hex(&sig) }),
+                            Err(e) => serde_json::json!({ "error": e }),
+                        },
+                        None => serde_json::json!({ "error": "不是十六进制" }),
+                    };
+                    signed.retain(|(m, ..)| m != message);
+                    signed.push((message.to_string(), answer, Instant::now()));
+                }
+                _ => {}
             }
         }
     }

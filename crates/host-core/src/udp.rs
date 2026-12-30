@@ -557,14 +557,16 @@ impl Udp {
 
     fn recv_loop(&self) {
         let mut buf = [0u8; 2048];
+        let mut errors = crate::server::Errors::default();
         loop {
-            // Windows reports ICMP "port unreachable" from an earlier send as an error here: ignore.
             let Ok((n, from)) = self.sock.recv_from(&mut buf) else {
                 if self.closed.load(Relaxed) {
                     return;
                 }
+                errors.another();
                 continue;
             };
+            errors = Default::default();
             if self.closed.load(Relaxed) {
                 return;
             }

@@ -17,6 +17,7 @@ on:
       - "tools/package-ios-ipa.sh"
       - ".github/workflows/android.yml"
       - ".github/workflows/ios.yml"
+      - ".github/workflows/web.yml"
   pull_request:
     paths-ignore:
       - "mobile/**"
@@ -26,6 +27,7 @@ on:
       - "tools/package-ios-ipa.sh"
       - ".github/workflows/android.yml"
       - ".github/workflows/ios.yml"
+      - ".github/workflows/web.yml"
   workflow_dispatch:
 
 concurrency:
@@ -138,8 +140,11 @@ jobs:
       - name: Metal toolchain
         run: xcrun -f metal >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
 
+      # Without link-time optimization: minutes for each test program, and only the size is at stake.
       - name: Test
-        run: cargo test --workspace --release
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+        run: cargo test --workspace --exclude uulan-p2p --release
 
       # Signed with FastRemote's own certificate (self-signed; the repository secrets hold it). macOS
       # gives Screen Recording / Accessibility to the signature, so with the same certificate an
@@ -236,7 +241,9 @@ jobs:
           key: windows
 
       - name: Test
-        run: cargo test --workspace --release
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+        run: cargo test --workspace --exclude uulan-p2p --release
 
       - name: NSIS
         run: if (-not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }

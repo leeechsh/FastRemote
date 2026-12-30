@@ -2,7 +2,7 @@
 //! 侧栏「关于」和托盘菜单里提示，支持应用内一键下载、SHA-256 校验并启动系统安装程序。判断在 uulan_core::update。
 //!
 //! 网络请求用系统自带的 curl：macOS 一直有 /usr/bin/curl，Windows 10 1803 起有 System32\curl.exe
-//! （uulan 本来就要 1803 以上），不为一个请求多带一套 HTTP 和 TLS 库。
+//! （FastRemote 本来就要 1803 以上），不为一个请求多带一套 HTTP 和 TLS 库。
 
 use crate::state::Msg;
 use futures::channel::mpsc::UnboundedSender;
@@ -31,12 +31,19 @@ impl InstallStage {
     }
 }
 
-/// 后台检查的间隔（uulan 常驻托盘，一开就是好几天）。
+/// 后台检查的间隔（FastRemote 常驻托盘，一开就是好几天）。
 pub const INTERVAL: Duration = Duration::from_secs(6 * 3600);
 /// 启动后先等一会儿：开机自启时网络常常还没连上，也不跟启动抢时间。
 const FIRST_DELAY: Duration = Duration::from_secs(30);
 
 fn curl() -> Command {
+    let mut c = system_curl();
+    // 重定向也只跟到 https。
+    c.args(["--proto", "=https", "--proto-redir", "=https"]);
+    c
+}
+
+fn system_curl() -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -44,7 +51,7 @@ fn curl() -> Command {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| "C:\\Windows".into())
             .join("System32\\curl.exe");
-        let mut c = Command::new(if system.exists() { system.into_os_string() } else { "curl.exe".into() });
+        let mut c = Command::new(system);
         // CREATE_NO_WINDOW: no console window flashing up.
         c.creation_flags(0x0800_0000);
         // Schannel's certificate revocation check fails behind many proxies and firewalls.
@@ -136,38 +143,58 @@ pub fn can_auto_install(u: &Update) -> bool {
     u.asset_url(asset(u)).is_some_and(|url| url.starts_with("https://"))
 }
 
-fn temp_installer_path(name: &str) -> Result<(PathBuf, PathBuf), String> {
+const TEMP_DIR: &str = "FastRemote-update";
+
+/// 每次用一个新建的空文件夹：安装程序以管理员身份运行，旁边不能有别人事先放好的文件。
+fn temp_installer_path(name: &str) -> Result<PathBuf, String> {
     if name.is_empty() || name.contains(['/', '\\']) {
         return Err("安装包文件名无效".into());
     }
-    let dir = std::env::temp_dir().join("FastRemote-update");
-    fs::create_dir_all(&dir).map_err(|e| format!("无法创建临时目录：{e}"))?;
-    let dest = dir.join(name);
-    let part = dir.join(format!("{name}.part"));
-    Ok((part, dest))
+    let temp = std::env::temp_dir();
+    // 以前下载的。
+    for e in fs::read_dir(&temp).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with(TEMP_DIR) && e.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let dir = temp.join(format!("{TEMP_DIR}-{}-{:x}", std::process::id(), now.as_nanos()));
+    fs::create_dir(&dir).map_err(|e| format!("无法创建临时目录：{e}"))?;
+    Ok(dir.join(name))
 }
 
-fn verify_file(path: &Path, sums: &str, name: &str) -> Result<(), String> {
+/// 核对安装包。返回的文件要一直开着，直到安装程序启动：Windows 上这期间谁也换不掉它。
+fn verified(path: &Path, sums: &str, name: &str) -> Result<File, String> {
     let expected = update::parse_sha256(sums, name)
         .ok_or_else(|| format!("校验文件里找不到 {name} 的 SHA-256，已中止安装"))?;
-    let f = File::open(path).map_err(|e| format!("读取安装包失败：{e}"))?;
-    let actual = update::sha256_hex(f).map_err(|e| format!("计算安装包校验值失败：{e}"))?;
+    let mut open = File::options();
+    open.read(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut open, 1); // FILE_SHARE_READ
+    let f = open.open(path).map_err(|e| format!("读取安装包失败：{e}"))?;
+    let actual = update::sha256_hex(&f).map_err(|e| format!("计算安装包校验值失败：{e}"))?;
     if actual != expected {
         return Err("安装包 SHA-256 校验不一致，文件可能已损坏，请重试或前往发布页下载".into());
     }
-    Ok(())
+    Ok(f)
 }
 
 /// 下载安装包、核对 SHA-256 并启动系统安装程序。
-pub fn download_and_launch(u: &Update, mut on_stage: impl FnMut(InstallStage)) -> Result<String, String> {
+pub fn download_and_launch(u: &Update, on_stage: impl FnMut(InstallStage)) -> Result<String, String> {
+    let dest = temp_installer_path(asset(u))?;
+    let r = fetch_and_launch(u, &dest, on_stage);
+    if r.is_err() {
+        let _ = dest.parent().map(fs::remove_dir_all);
+    }
+    r
+}
+
+fn fetch_and_launch(u: &Update, dest: &Path, mut on_stage: impl FnMut(InstallStage)) -> Result<String, String> {
     let name = asset(u);
     let url = u
         .asset_url(name)
         .filter(|s| s.starts_with("https://"))
         .ok_or_else(|| format!("发布页里没有 {name} 的下载链接，请前往发布页手动下载"))?;
-    let (part, dest) = temp_installer_path(name)?;
-    let _ = fs::remove_file(&part);
-
     on_stage(InstallStage::Downloading);
     let out = curl()
         .args([
@@ -181,18 +208,16 @@ pub fn download_and_launch(u: &Update, mut on_stage: impl FnMut(InstallStage)) -
             "FastRemote-updater",
             "--output",
         ])
-        .arg(&part)
+        .arg(dest)
         .arg(url)
         .output()
         .map_err(|e| format!("运行 curl 下载失败：{e}"))?;
     if !out.status.success() {
-        let _ = fs::remove_file(&part);
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("下载安装包失败（{}）", err.trim()));
     }
 
     let Some(sums_url) = u.checksums_url().filter(|s| s.starts_with("https://")) else {
-        let _ = fs::remove_file(&part);
         return Err("发布页缺少 SHA-256 校验文件，为安全起见已中止自动安装，请前往发布页手动下载".into());
     };
     on_stage(InstallStage::Verifying);
@@ -209,29 +234,16 @@ pub fn download_and_launch(u: &Update, mut on_stage: impl FnMut(InstallStage)) -
             sums_url,
         ])
         .output()
-        .map_err(|e| {
-            let _ = fs::remove_file(&part);
-            format!("获取校验文件失败：{e}")
-        })?;
+        .map_err(|e| format!("获取校验文件失败：{e}"))?;
     if !sums_out.status.success() {
-        let _ = fs::remove_file(&part);
         let err = String::from_utf8_lossy(&sums_out.stderr);
         return Err(format!("下载校验文件失败（{}）", err.trim()));
     }
     let sums = String::from_utf8_lossy(&sums_out.stdout);
-    if let Err(e) = verify_file(&part, &sums, name) {
-        let _ = fs::remove_file(&part);
-        return Err(e);
-    }
-
-    let _ = fs::remove_file(&dest);
-    fs::rename(&part, &dest).map_err(|e| {
-        let _ = fs::remove_file(&part);
-        format!("保存安装包失败：{e}")
-    })?;
+    let _checked = verified(dest, &sums, name)?;
 
     on_stage(InstallStage::Launching);
-    launch_installer(&dest)
+    launch_installer(dest)
 }
 
 #[cfg(target_os = "macos")]
@@ -292,17 +304,17 @@ mod tests {
     use uulan_core::update::Asset;
 
     #[test]
-    fn verify_file_accepts_matching_sha_and_rejects_mismatch() {
+    fn only_a_file_with_the_right_sha_is_taken() {
         let dir = std::env::temp_dir().join(format!("uulan-verify-test-{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         let p = dir.join("test.pkg");
         fs::write(&p, b"abc").unwrap();
         let good_sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         let sums = format!("{good_sha}  FastRemote-macos-arm64.pkg\n");
-        assert!(verify_file(&p, &sums, "FastRemote-macos-arm64.pkg").is_ok());
-        assert!(verify_file(&p, &sums, "other.pkg").is_err());
+        assert!(verified(&p, &sums, "FastRemote-macos-arm64.pkg").is_ok());
+        assert!(verified(&p, &sums, "other.pkg").is_err());
         let bad = "0000000000000000000000000000000000000000000000000000000000000000  FastRemote-macos-arm64.pkg\n";
-        assert!(verify_file(&p, bad, "FastRemote-macos-arm64.pkg").is_err());
+        assert!(verified(&p, bad, "FastRemote-macos-arm64.pkg").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 

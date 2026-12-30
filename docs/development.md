@@ -4,7 +4,11 @@
 
 ## 代码结构
 
-- `crates/core`：协议、设置、设备发现、控制端的网络会话（Rust，两端共用）。
+- `crates/core`：协议、加密、设置、设备发现、控制端的网络会话、会话菜单（Rust，各端共用）。`link` 是会话用的连接（TCP 或引擎），
+  `engine`、`remote`、`account`、`proxy` 是经 FastPeer 的远程连接，都是 FastRemote 自己加的。
+- `crates/host-core`：被控端（Windows 和 Mac 共用）：握手、收发包、码率控制、局部更新。平台只实现 `platform.rs` 里的几个接口。
+- `crates/p2p`：uulan 的外网直连（iroh、设备码），`vendor/netwatch` 是它依赖的库。FastRemote 用 FastPeer 连外网，默认不编译，
+  界面上也不显示；要编译加 `--features p2p`。
 - `crates/ui`：主窗口（设备、本机、设置）和托盘，用 GPUI 写，两端共用。
 - `client`：程序本体 `FastRemote`。Windows 的控制端在 `client/src/win`，被控端在 `client/src/host`。
 - `crates/mobile-ffi`：控制端连接的 C 接口（Android 还有 JNI），Mac 版和手机端共用。
@@ -12,6 +16,8 @@
   Mac 控制端的连接也是 `crates/core` 那份，Swift 经 `crates/mobile-ffi`（C 头文件
   `host/Sources/CUulan/include/uulan.h`）调用，自己只管解码、显示、声音输出和键鼠采集；和 iOS 共用的部分
   （协议、解码、声音、重连）在 `host/Sources/UulanAppleCore`。
+- `crates/web`、`crates/web-viewer`：网页控制端。前者是被控端里的网关和网页本身，后者把 `crates/core` 编成 WebAssembly，见
+  [crates/web/README.md](../crates/web/README.md)。
 - `mobile`：手机和平板的控制端，`mobile/android`（Kotlin）和 `mobile/ios`（SwiftUI）。
 - `installer`：Windows 安装包（NSIS）。
 - `fastwire`：经 FastPeer 连接用的网络引擎，git 子模块（[FastWire](https://github.com/leeechsh/FastWire)）。CI 用它编出
@@ -137,11 +143,11 @@ Windows 控制端在 `%APPDATA%\FastRemote\client.log`，被控端在 `host.log`
 | iOS | `mobile/ios/project.yml` 的 `MARKETING_VERSION` | `ios-v0.1.0` | `.github/workflows/ios.yml` |
 
 只发布正式版，没有测试版。推送 `feat/**` 分支和 PR 时编译、测试，不发布；推送 `main` 不触发构建。只跑改动涉及的那几个：只改手机端不跑桌面的，手机端在自己的代码或共用的 Rust 代码（`crates/core`、
-`crates/mobile-ffi`，iOS 还有 `host/Sources/UulanAppleCore`）变了时才跑。推送标签（要和对应的版本号一致）时打包并发布
+`crates/mobile-ffi`、`crates/p2p`，iOS 还有 `host/Sources/UulanAppleCore`）变了时才跑。推送标签（要和对应的版本号一致）时打包并发布
 到 Releases：桌面版只发 Mac 安装包（`.pkg`）和 Windows 安装包（`-setup.exe`），标为 Latest（README 里的下载链接指向它）；手机版是
 APK 或未签名 IPA，不标 Latest。改了共用协议的话，手机端新版本要能连旧的桌面端，反过来也一样（新功能靠握手里的能力标记协商）。
 
 发布说明由 `tools/release-notes.sh <标签>` 按同一个 App 上一个标签以来、改到它的提交生成：只改手机端的提交不进桌面版说明，
-手机端只收自己目录和共用 Rust 代码的提交；`fix(android): …` 这样写了别的平台的 scope 也会被排除。提交标题写成 `feat: …`
+手机端只收自己目录和共用 Rust 代码的提交；`fix(android): …` 这样写了别的平台的 scope 也会被排除（`web` 是网页控制端，算桌面版）。提交标题写成 `feat: …`
 （功能）、`fix: …`（修复）、`docs:` / `ci:` / `refactor:` 等（其他），用使用者看得懂的中文写；改版本号的提交写
 `chore(release): …`，不进说明。

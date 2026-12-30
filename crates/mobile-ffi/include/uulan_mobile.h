@@ -57,6 +57,22 @@ void uulan_mobile_init(const char *data_dir, const char *download_dir);
 /// Free with uulan_free_string.
 char *uulan_mobile_discover(uint16_t port, const char *saved_json, uint32_t timeout_ms);
 
+/// 设备页: every computer once, in 局域网 or 外网 (uulan_core::devices). `hosts`: the config's "hosts";
+/// `found`: what uulan_mobile_discover returned; `looked`: false until it did for the first time.
+/// Returns {hosts: null, or the array to save again (one moved, or is known better now),
+/// devices: [{far: in 外网, door: reachable from another network, addr, port (where to connect to),
+/// code ("123 456 789 012" or ""), name, os (or null), found (index or null), saved: [indices, one with
+/// a password first]}]}. Free with uulan_free_string.
+char *uulan_mobile_devices(const char *hosts, const char *found, bool looked);
+
+/// What was typed, if it is a 设备码: the way to show it (without the spaces: the address to keep and
+/// to connect to). "": it was meant to be one, but isn't. NULL: something else (an IP address, a name).
+char *uulan_mobile_device_code(const char *typed);
+
+/// iOS only: the phone is on another network, or the app was asleep. `card`: the interface's index
+/// where it isn't the one that the system would choose, because of a VPN; else 0.
+void uulan_mobile_network_changed(uint32_t card);
+
 /// Loads config.json as UTF-8 JSON (same schema as desktop uulan_core::config::Config).
 /// Free with uulan_free_string.
 char *uulan_mobile_config_load(void);
@@ -154,7 +170,6 @@ void uulan_net_clipboard_files(const UulanNet *h, const char *clip_json);
 void uulan_net_withdraw_clipboard_files(const UulanNet *h);
 void uulan_net_viewport(const UulanNet *h, uint32_t w, uint32_t hgt);
 void uulan_net_visible(const UulanNet *h, bool visible);
-void uulan_net_privacy(const UulanNet *h, bool on); // older apps: the black cover or off
 /// mode 0 off, 1 black cover (隐私屏), 2 displays dark (熄屏); the answer is UULAN_EV_PRIVACY.
 void uulan_net_privacy_mode(const UulanNet *h, uint8_t mode);
 /// 超级屏: mode 2 with the size of the virtual monitor the host's windows gather on (pixels,

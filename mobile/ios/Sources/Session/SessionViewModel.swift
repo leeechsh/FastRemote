@@ -1038,7 +1038,7 @@ final class SessionViewModel: ObservableObject {
 
     private func ensureFileLinkAsync(completion: ((Bool) -> Void)? = nil) {
         let host = info.peerIP.isEmpty ? session.params.host : info.peerIP
-        let port = session.params.port
+        let port = info.peerPort == 0 ? session.params.port : info.peerPort
         let token = info.token
         let vid = viewerId
         if fileLinkToken == token && token != 0 {

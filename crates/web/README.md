@@ -6,7 +6,9 @@
 - `crates/web-viewer`：编译成 WebAssembly 的控制端核心。协议、收包、局部更新解析、菜单、文件传输都来自 `crates/core`，没有另写一份。
 - `crates/web/page`：网页。解码用 WebCodecs，局部更新用 WebGPU 合成，用不了时（多数手机）改用 WebGL 2，整个过程在独立线程里。
 
-改网页时不用重新编译：`UULAN_WEB_PAGE=crates/web/page cargo run -p uulan-web --example fake_host -- <目录>` 启动一个不碰真实屏幕、鼠标和剪贴板的假主机。编译需要 `rustup target add wasm32-unknown-unknown`。
+同一套网页也可以放到普通网站上：`tools/package-web.sh` 生成 `dist/web/`，放到任何 HTTPS 网站的任意目录都行。它按设备码从外网直连（WebRTC，`far.js`），网站只提供文件，不经手会话。`crates/web/site/sw.js` 把网页存在浏览器里，再打开时不用等下载，新版在下次打开时生效。链接 `<网址>#<设备码>` 直接打开那台电脑，`crates/core/src/code.rs` 的 `PAGE` 是这个网站的地址。
+
+改网页时不用重新编译：`UULAN_WEB_PAGE=crates/web/page cargo run -p uulan-web --example fake_host -- <目录>` 启动一个不碰真实屏幕、鼠标和剪贴板的假主机，设 `UULAN_CODE=<设备码>` 就能从外网直连。编译需要 `rustup target add wasm32-unknown-unknown`。
 
 ## 与桌面控制端对照
 
@@ -19,6 +21,7 @@
 | `main.js` | 一次会话：把下面各部分接起来，收发核心的消息 |
 | `engine.js`、`video.js`、`sound.js`、`save.js` | 线程里的核心、解码与合成、声音、存文件 |
 | `home.js` | 首页：设备和设置 |
+| `far.js` | 外网直连：按设备码找到电脑、打洞 |
 | `bar.js`、`menu.js` | 电脑上的标题栏、悬浮按钮、统计面板；菜单 |
 | `panel.js`、`phone.js`、`touch.js` | 手机上的工具栏和面板；键盘和鼠标按键；手势 |
 | `pc_keyboard.js` | 手机上的「电脑键盘」，键位来自 `crates/core/src/pc_keyboard.rs` |

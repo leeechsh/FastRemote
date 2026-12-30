@@ -32,6 +32,8 @@
 Unicode true
 ManifestDPIAware true
 SetCompressor /SOLID lzma
+; MB: the whole exe in view (8 by default).
+SetCompressorDictSize 32
 RequestExecutionLevel admin
 
 !ifndef VERSION
@@ -80,7 +82,7 @@ Var DirText    ; the 安装位置 page's text
 !define MUI_ABORTWARNING
 
 !define MUI_WELCOMEPAGE_TITLE "安装 FastRemote ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "FastRemote 是局域网里用的远程桌面，Windows 和 macOS 可以互相控制。$\r$\n$\r$\n\
+!define MUI_WELCOMEPAGE_TEXT "FastRemote 是低延迟远程桌面，Windows 和 macOS 可以互相控制。$\r$\n$\r$\n\
 已经装过时，这一步就是更新：设置和上次的选择都会保留。$\r$\n$\r$\n\
 安装时会关闭正在运行的 FastRemote，正在进行的远程会话会断开；原来开着的 FastRemote 装好后会自动重新启动。"
 !insertmacro MUI_PAGE_WELCOME
@@ -212,9 +214,9 @@ SectionEnd
 Section "-setup"
   ; The app listens for viewers; a firewall prompt never shows for the service, and the user may
   ; miss it for the app. Private and domain networks, like the prompt's default.
-  nsExec::Exec 'netsh advfirewall firewall delete rule name="${FWRULE}"'
+  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="${FWRULE}"'
   Pop $0
-  nsExec::Exec 'netsh advfirewall firewall add rule name="${FWRULE}" dir=in action=allow program="$INSTDIR\FastRemote.exe" enable=yes profile=private,domain'
+  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="${FWRULE}" dir=in action=allow program="$INSTDIR\FastRemote.exe" enable=yes profile=private,domain'
   Pop $0
 
   ${If} ${SectionIsSelected} ${SecService}
@@ -229,7 +231,7 @@ Section "-setup"
       WriteRegDWORD HKLM "${REGKEY}" "Service" 1
     ${EndIf}
   ${Else}
-    nsExec::Exec 'sc.exe query FastRemote'
+    nsExec::Exec '"$SYSDIR\sc.exe" query FastRemote'
     Pop $0
     ${If} $0 == 0
       DetailPrint "正在卸载系统服务…"
@@ -450,7 +452,7 @@ Function un.onInit
 FunctionEnd
 
 Section "Uninstall"
-  nsExec::Exec 'sc.exe query FastRemote'
+  nsExec::Exec '"$SYSDIR\sc.exe" query FastRemote'
   Pop $0
   ${If} $0 == 0
     DetailPrint "正在卸载系统服务…"
@@ -460,7 +462,7 @@ Section "Uninstall"
   DetailPrint "正在关闭正在运行的 FastRemote…"
   nsExec::ExecToLog '"$INSTDIR\FastRemote.exe" --setup-stop'
   Pop $0
-  nsExec::Exec 'netsh advfirewall firewall delete rule name="${FWRULE}"'
+  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="${FWRULE}"'
   Pop $0
 
   Delete /REBOOTOK "$INSTDIR\FastRemote.exe"

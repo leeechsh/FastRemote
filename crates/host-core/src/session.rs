@@ -11,7 +11,7 @@ use crate::platform::*;
 use crate::privacy::PrivacyCtl;
 use crate::regions::pace::Motion;
 use crate::second_screen::SecondScreen;
-use crate::server::{Server, Status};
+use crate::server::{is_public, Behind, Server, Status, Through};
 use crate::stream::{effective_kbps, hidden_kbps, sharp_pointer_scale, window_size, Geometry, RegionRates};
 use crate::telemetry::{TelemetryDelta, TelemetryInbox};
 use crate::telemetry_log::{self, TelemetryLog};
@@ -779,11 +779,12 @@ pub(crate) fn run_tcp(server: Arc<Server>, stream: TcpStream, waiting: crate::se
     let _ = stream.set_nodelay(true);
     let behind = server.behind(peer);
     // Whom it is for: in the log and to the person at the host.
-    let viewer = match behind {
-        Some(v) => format!("{}（网页）", v.ip()),
+    let door = behind.as_ref().is_some_and(|v| v.how == Through::Door);
+    let viewer = match &behind {
+        Some(v) => format!("{}（{}）", v.at.ip(), if door { "外网直连" } else { "网页" }),
         None => ip.to_string(),
     };
-    log(format!("TCP connection from {peer}{}", behind.map(|v| format!(", a web page at {v}")).unwrap_or_default()));
+    log(format!("TCP connection from {peer}{}", behind.as_ref().map(|v| format!(", {} at {}", if door { "through the door, a viewer" } else { "a web page" }, v.at)).unwrap_or_default()));
     run(server, stream.into(), Caller::Lan(ip), viewer, behind, Some(waiting));
 }
 
@@ -793,7 +794,7 @@ pub(crate) fn run(
     stream: Stream,
     caller: Caller,
     viewer: String,
-    behind: Option<SocketAddr>,
+    behind: Option<Behind>,
     waiting: Option<crate::server::Waiting>,
 ) {
     let Ok(rd) = stream.try_clone() else { return };
@@ -814,18 +815,32 @@ pub(crate) fn run(
     let refuse = |status: u8, why: &str| {
         let _ = out.lock().unwrap().send(T_HELLO_ACK, &hello::refusal(status, why));
     };
+    let through = behind.as_ref().map(|v| v.how);
+    let door = through == Some(Through::Door);
+    let at = behind.as_ref().map(|v| v.at);
     let from = match &caller {
-        Caller::Lan(ip) => crate::guess::From::Address(behind.map_or(IpAddr::V4(*ip), |v| v.ip())),
+        Caller::Lan(ip) => crate::guess::From::Address(at.map_or(IpAddr::V4(*ip), |v| v.ip())),
         Caller::Engine(s) => crate::guess::From::Device(s.info().peer_key.unwrap_or_default()),
     };
-    let public = matches!(from, crate::guess::From::Address(IpAddr::V4(ip)) if uulan_core::discovery::is_public(ip));
-    let outside = Arc::new(AtomicBool::new(match &caller {
-        Caller::Lan(_) => public || server.opts.outside,
-        Caller::Engine(s) => s.info().path != uulan_core::engine::Path::Lan,
-    }));
-    if ty == T_HELLO && public && behind.is_none() {
+    let public = door || matches!(from, crate::guess::From::Address(ip) if is_public(ip));
+    let outside = behind.map_or_else(
+        || {
+            Arc::new(AtomicBool::new(match &caller {
+                Caller::Lan(_) => public || server.opts.outside,
+                Caller::Engine(s) => s.info().path != uulan_core::engine::Path::Lan,
+            }))
+        },
+        |v| v.outside,
+    );
+    if ty == T_HELLO && public && through != Some(Through::Web) {
         log("not encrypted, from the open internet: rejected");
         return refuse(2, &reason::not_encrypted(who));
+    }
+    // (The person was told on turning the door on, and asked for a better one. Said before it is
+    // tried: nobody out there gets to guess it.)
+    if door && !server.password_is_good() {
+        log(format!("the password is too easy for 外网直连: {viewer} turned away"));
+        return refuse(1, &reason::easy_password(who));
     }
     if let Err(wait) = server.guesses.lock().unwrap().begin(from, public, Instant::now()) {
         log(format!("too many wrong passwords from {viewer}: {} s to wait", wait.as_secs()));
@@ -896,7 +911,7 @@ pub(crate) fn run(
     let telemetry = granted & F_TELEMETRY != 0;
     let cursor_in_video = granted & F_CURSOR_IN_VIDEO != 0;
     let token = random_token();
-    let link = SessionLink::new(out.clone(), token, behind);
+    let link = SessionLink::new(out.clone(), token, at);
     let session = Arc::new(Session {
         link: link.clone(),
         caller: caller.clone(),
@@ -1058,6 +1073,10 @@ pub(crate) fn run(
         server.udp.set_far(rtt.max(1), 0.01, 0.0, false, crate::adapt::far::START_KBPS);
         log(format!("the viewer is {}: {} ms", if outside.load(Relaxed) { "on the internet" } else { "far away" }, rtt / 1000));
     }
+    if door {
+        // (The viewer asks for them too, but the first frame shouldn't be lost over it.)
+        server.udp.set_small_packets(token, true);
+    }
     server.udp.set_fec(hello.stream.unwrap_or(0) & CAP_FEC != 0);
     server.udp.set_opus(hello.stream.unwrap_or(0) & CAP_OPUS != 0);
     server.udp.set_pace_mbps(adapt.pace_mbps() as u64);
@@ -1080,6 +1099,7 @@ pub(crate) fn run(
         stream: hello.stream.map(|_| if info.regions { stream } else { 0 }),
         device_id: uulan_core::device::id().to_string(),
         far: uulan_core::discovery::overlay_address().into_iter().collect(),
+        door: server.doorway.at(),
     };
     let geometry = Geometry::new(info.native, info.base, info.size, hello.viewport);
     link.sharp_pointer.store(hello.stream.unwrap_or(0) & uulan_core::regions::CAP_SHARP_POINTER != 0, Relaxed);
@@ -1835,10 +1855,7 @@ pub(crate) fn files_connect(server: &Server, stream: Stream, caller: &Caller, bo
         }
     });
     let dest_files = files.clone();
-    let dest: uulan_core::files::DestFn = Arc::new(move |p| match p {
-        Purpose::Save => dest_files.save_dir(),
-        _ => dest_files.stage_dir(),
-    });
+    let dest = uulan_core::files::Dest::new(move |p| dest_files.place(p != Purpose::Save));
     let link = match (&s.keys, &nonce) {
         (Some(k), Some(n)) => FileLink::accept_sealed(stream, k, n, dest, ev),
         _ => FileLink::accept(stream, dest, ev),

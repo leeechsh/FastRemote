@@ -34,7 +34,7 @@ pub struct Pairing {
     pub node: String,
     pub step: PairStep,
     typed: Sender<String>,
-    target: String,
+    target: (String, u16),
     password: String,
     replaces: Option<(String, u16)>,
 }
@@ -141,7 +141,7 @@ impl AppState {
     pub(super) fn pair_first(
         &mut self,
         node: &str,
-        target: &str,
+        (addr, port): (&str, u16),
         password: &str,
         replaces: &Option<(String, u16)>,
         cx: &mut Context<Self>,
@@ -176,7 +176,7 @@ impl AppState {
                     node: node.into(),
                     step: PairStep::Calling,
                     typed,
-                    target: target.into(),
+                    target: (addr.into(), port),
                     password: password.into(),
                     replaces: replaces.clone(),
                 })
@@ -190,7 +190,7 @@ impl AppState {
     /// For the UI preview.
     pub fn show_pairing(&mut self, node: &str, step: PairStep) {
         let (typed, _) = channel();
-        self.pairing = Some(Pairing { id: 0, node: node.into(), step, typed, target: String::new(), password: String::new(), replaces: None });
+        self.pairing = Some(Pairing { id: 0, node: node.into(), step, typed, target: Default::default(), password: String::new(), replaces: None });
     }
 
     /// The code typed for the pairing that is going on.
@@ -208,7 +208,7 @@ impl AppState {
         // Another, or none: the person gave up on this one, and knows how it ended.
         let Some(p) = self.pairing.take_if(|p| p.id == id) else { return };
         match r {
-            Ok(()) => self.connect(&p.target, &p.password, p.replaces, cx),
+            Ok(()) => self.connect(p.target, &p.password, p.replaces, cx),
             Err(why) => self.set_message(true, why),
         }
         self.remote_kick.store(true, Relaxed);

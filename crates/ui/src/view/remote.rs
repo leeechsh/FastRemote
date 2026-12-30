@@ -73,7 +73,7 @@ impl MainView {
         Some(card.into_any_element())
     }
 
-    pub(super) fn type_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn enter_pair_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let code = self.pair_code.read(cx).value().to_string();
         if code.trim().is_empty() {
             return;
@@ -109,7 +109,7 @@ impl MainView {
                                 .primary()
                                 .small()
                                 .label("确定")
-                                .on_click(cx.listener(|this, _, window, cx| this.type_code(window, cx))),
+                                .on_click(cx.listener(|this, _, window, cx| this.enter_pair_code(window, cx))),
                         )
                         .child(cancel),
                 )
@@ -120,6 +120,16 @@ impl MainView {
             PairStep::Waiting => card.child(note("配对码一致。请在那台电脑上点「允许」。", &theme)).child(h_flex().child(cancel)),
         };
         Some(card.into_any_element())
+    }
+
+    /// What the device at `addr` is called, as in 我的设备 if it is there.
+    pub(super) fn name_of(&self, addr: &str, port: u16, cx: &App) -> String {
+        let Some(node) = node_of(addr) else { return target_string(addr, port) };
+        let s = self.state.read(cx);
+        let paired = s.remote.book.hosts.iter().filter(|p| p.node == node).map(|p| &p.name);
+        let mates = s.remote.mates.iter().filter(|m| m.node == node).map(|m| &m.name);
+        let saved = s.cfg.host(addr, port).map(|h| &h.name);
+        paired.chain(mates).chain(saved).find(|n| !n.is_empty()).cloned().unwrap_or_else(|| node.into())
     }
 
     /// 我的设备 on the 设备 page: the computers reached through FastPeer (paired, or connected to
@@ -248,7 +258,7 @@ impl MainView {
                 .child(card_text(title, sub, os, true, &theme))
                 .children(session.map(|c| self.disconnect_button(("mine-stop", i), &addr, DEFAULT_PORT, c, cx)));
             let saved = saved.clone();
-            list = list.child(row.on_click(cx.listener(move |this, _, window, cx| this.pick(&addr, DEFAULT_PORT, saved.clone(), window, cx))));
+            list = list.child(row.on_click(cx.listener(move |this, _, window, cx| this.pick((addr.clone(), DEFAULT_PORT), saved.clone(), window, cx))));
         }
         if signed_in && self.adding_node {
             list = list.child(
@@ -279,7 +289,7 @@ impl MainView {
         self.adding_node = false;
         let addr = format!("{SCHEME}{node}");
         let saved = self.state.read(cx).cfg.host(&addr, DEFAULT_PORT).cloned();
-        self.pick(&addr, DEFAULT_PORT, saved, window, cx);
+        self.pick((addr, DEFAULT_PORT), saved, window, cx);
         let f = self.password.read(cx).focus_handle(cx);
         f.focus(window, cx);
         let pairs = uulan_core::remote::needs_pairing(&node);

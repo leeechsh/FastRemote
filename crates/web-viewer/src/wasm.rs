@@ -154,6 +154,16 @@ extern "C" fn test_picture(full_range: bool) {
     event(json!({ "event": "test_picture", "at": at, "len": len, "codec": codec }));
 }
 
+/// `relay::name`: from the secret (32 bytes) and the challenge in the inbox to there (96 bytes).
+#[no_mangle]
+extern "C" fn relay_name(len: usize) -> *const u8 {
+    let name = inboxed(len, |b| crate::relay::name(b[..32].try_into().unwrap(), &b[32..]));
+    INBOX.with_borrow_mut(|b| {
+        b[..96].copy_from_slice(&name);
+        b.as_ptr()
+    })
+}
+
 /// A session: `Web::new`'s JSON, with "can": {mac, regions, regions_444, hevc, hevc_444, full_range}.
 #[no_mangle]
 extern "C" fn start(len: usize) {
@@ -198,6 +208,12 @@ extern "C" fn control_lost(network: bool) {
 extern "C" fn control_refused(len: usize) {
     let why = inboxed(len, |b| String::from_utf8_lossy(b).into_owned());
     web(|w| w.control_lost(Lost::Refused(why)));
+}
+
+/// One packet as it is (WebRTC).
+#[no_mangle]
+extern "C" fn packet_in(len: usize) {
+    inboxed(len, |b| web(|w| w.packet(b)));
 }
 
 /// Packets as in a WebSocket message (`tunnel::push_packet`).

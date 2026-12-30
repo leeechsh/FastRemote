@@ -2,30 +2,9 @@
 
 use crate::link::Stream;
 use crate::net::frame_msg;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::secure::{Opener, Sealer, TAG};
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
-
-/// (A browser's session goes through its gateway, which has the encryption.)
-#[cfg(target_arch = "wasm32")]
-mod none {
-    pub const TAG: usize = 0;
-    pub enum Sealer {}
-    pub enum Opener {}
-    impl Sealer {
-        pub fn message(&self, _: Vec<u8>) -> Vec<u8> {
-            match *self {}
-        }
-    }
-    impl Opener {
-        pub fn message(&mut self, _: Vec<u8>) -> Option<Vec<u8>> {
-            match *self {}
-        }
-    }
-}
-#[cfg(target_arch = "wasm32")]
-use none::*;
 
 /// The sending end of a control or file connection.
 pub struct MsgOut {

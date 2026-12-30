@@ -108,31 +108,58 @@ impl Book {
 /// computer (the Windows system host, which has a folder, a key and paired devices of its own):
 /// the login, the name, and whether remote connections are allowed.
 pub fn follow(from: &Path) -> Result<(), String> {
+    app_side(from).map_or(Ok(()), follow_app)
+}
+
+const NO_HOST_LOGIN: &str = "FastRemote 登录账号时没有为后台服务领到凭据：请在 FastRemote 里退出登录，再重新登录";
+
+/// What there is to take over.
+pub struct AppSide {
+    /// None: signed out.
+    login: Result<Option<Login>, String>,
+    book: Book,
+}
+
+/// The first half of `follow`, which only reads: for a thread that is that user. None: nothing new.
+pub fn app_side(from: &Path) -> Option<AppSide> {
     type Times = [Option<std::time::SystemTime>; 3];
     static SEEN: Mutex<Option<Times>> = Mutex::new(None);
     let at = |f: &str| std::fs::metadata(from.join(f)).and_then(|m| m.modified()).ok();
     let now = [at("remote-login.json"), at("remote.json"), at(HOST_LOGIN)];
     let mut seen = SEEN.lock().unwrap();
     if *seen == Some(now) {
-        return Ok(());
+        return None;
     }
     *seen = Some(now);
     let host = from.join(HOST_LOGIN);
-    match now[0] {
+    let login = match now[0] {
         // An account's token is for the key of the app: the app got one for this host's.
-        Some(_) if host.exists() => take_login(&host, &dir()?, true)?,
+        Some(_) if host.exists() => Login::read(&host, true).map(Some),
         Some(_) if read_login(&from.join("remote-login.json")).is_some_and(|l| l["account"].is_object()) => {
-            if gateway().is_some() {
+            Err(NO_HOST_LOGIN.into())
+        }
+        Some(_) => Login::read(&from.join("remote-login.json"), true).map(Some),
+        None => Ok(None),
+    };
+    let book = std::fs::read(from.join("remote.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    Some(AppSide { login, book })
+}
+
+/// The other half, for the host itself.
+pub fn follow_app(app: AppSide) -> Result<(), String> {
+    match app.login {
+        Ok(Some(l)) => l.keep(&dir()?)?,
+        Ok(None) if gateway().is_some() => remove_login()?,
+        Ok(None) => {}
+        Err(why) => {
+            // (What it had was of an earlier account.)
+            if why == NO_HOST_LOGIN && gateway().is_some() {
                 remove_login()?;
             }
-            return Err("FastRemote 登录账号时没有为后台服务领到凭据：请在 FastRemote 里退出登录，再重新登录".into());
+            return Err(why);
         }
-        Some(_) => take_login(&from.join("remote-login.json"), &dir()?, true)?,
-        None if gateway().is_some() => remove_login()?,
-        None => {}
     }
-    let theirs: Book = std::fs::read(from.join("remote.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let mine = book();
+    let (theirs, mine) = (app.book, book());
     if mine.allow != theirs.allow || mine.pair_only != theirs.pair_only || (check_node(&theirs.node).is_ok() && theirs.node != mine.node) {
         update_book(|b| (b.allow, b.pair_only, b.node) = (theirs.allow, theirs.pair_only, theirs.node))?;
     }
@@ -258,37 +285,57 @@ pub fn import_login(from: &Path) -> Result<(), String> {
 /// `beside`: the CA certificate has to lie next to the file. The system host reads what a user
 /// wrote, and mustn't open whatever (or whoever's network share) that names with its own rights.
 fn take_login(from: &Path, dir: &Path, beside: bool) -> Result<(), String> {
-    let bytes = std::fs::read(from).map_err(|e| format!("无法读取登录配置：{e}"))?;
-    let v: Value = serde_json::from_slice(&bytes).map_err(|_| "这不是 FastPeer 的登录配置（client.json）".to_string())?;
-    let mut net = v["network"].as_object().cloned().unwrap_or_default();
-    let has = |k: &str| net.get(k).is_some_and(|x| x.as_str().map_or(x.is_number(), |s| !s.is_empty()));
-    if !has("ServerHost") || !has("Token") {
-        return Err("这个文件里没有网关地址和登录凭据，请选择 FastPeer 的登录配置（client.json）".into());
-    }
-    for k in ["Node", "AutoNode"] {
-        net.remove(k);
-    }
-    let mut login = json!({ "network": net });
-    // What this app got for the system host. A configuration of FastPeer's own may name its
-    // account too, but its token is for FastPeer's key: no account of this app's.
-    if let Some(a) = v["account"].as_object().filter(|a| beside && a.values().all(Value::is_string)) {
-        login["account"] = Value::Object(a.clone());
-    }
-    if token_only(&login) {
-        return Err(TOKEN_ONLY_TEXT.into());
-    }
-    if let Some(ca) = v["CACertFile"].as_str().filter(|s| !s.is_empty()) {
-        if beside && ca != "remote-ca.pem" {
-            return Err("登录配置里的 CA 证书不在它旁边，请重新导入登录配置".into());
+    Login::read(from, beside)?.keep(dir)
+}
+
+/// A login's file, checked, and the certificate beside it.
+struct Login {
+    login: Value,
+    ca: Option<Vec<u8>>,
+}
+
+impl Login {
+    fn read(from: &Path, beside: bool) -> Result<Login, String> {
+        let bytes = std::fs::read(from).map_err(|e| format!("无法读取登录配置：{e}"))?;
+        let v: Value = serde_json::from_slice(&bytes).map_err(|_| "这不是 FastPeer 的登录配置（client.json）".to_string())?;
+        let mut net = v["network"].as_object().cloned().unwrap_or_default();
+        let has = |k: &str| net.get(k).is_some_and(|x| x.as_str().map_or(x.is_number(), |s| !s.is_empty()));
+        if !has("ServerHost") || !has("Token") {
+            return Err("这个文件里没有网关地址和登录凭据，请选择 FastPeer 的登录配置（client.json）".into());
         }
-        let pem = std::fs::read(from.parent().unwrap_or(Path::new("")).join(ca)).map_err(|e| format!("无法读取登录配置里的 CA 证书：{e}"))?;
-        if !pem.windows(27).any(|w| w == b"-----BEGIN CERTIFICATE-----") {
-            return Err("登录配置里的 CA 证书不是 PEM 证书".into());
+        for k in ["Node", "AutoNode"] {
+            net.remove(k);
         }
-        write_private(&dir.join("remote-ca.pem"), &pem)?;
-        login["CACertFile"] = "remote-ca.pem".into();
+        let mut login = json!({ "network": net });
+        // What this app got for the system host. A configuration of FastPeer's own may name its
+        // account too, but its token is for FastPeer's key: no account of this app's.
+        if let Some(a) = v["account"].as_object().filter(|a| beside && a.values().all(Value::is_string)) {
+            login["account"] = Value::Object(a.clone());
+        }
+        if token_only(&login) {
+            return Err(TOKEN_ONLY_TEXT.into());
+        }
+        let mut ca = None;
+        if let Some(name) = v["CACertFile"].as_str().filter(|s| !s.is_empty()) {
+            if beside && name != "remote-ca.pem" {
+                return Err("登录配置里的 CA 证书不在它旁边，请重新导入登录配置".into());
+            }
+            let pem = std::fs::read(from.parent().unwrap_or(Path::new("")).join(name)).map_err(|e| format!("无法读取登录配置里的 CA 证书：{e}"))?;
+            if !pem.windows(27).any(|w| w == b"-----BEGIN CERTIFICATE-----") {
+                return Err("登录配置里的 CA 证书不是 PEM 证书".into());
+            }
+            login["CACertFile"] = "remote-ca.pem".into();
+            ca = Some(pem);
+        }
+        Ok(Login { login, ca })
     }
-    write_private(&dir.join("remote-login.json"), login.to_string().as_bytes())
+
+    fn keep(&self, dir: &Path) -> Result<(), String> {
+        if let Some(ca) = &self.ca {
+            write_private(&dir.join("remote-ca.pem"), ca)?;
+        }
+        write_private(&dir.join("remote-login.json"), self.login.to_string().as_bytes())
+    }
 }
 
 pub fn remove_login() -> Result<(), String> {

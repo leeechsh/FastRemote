@@ -648,7 +648,9 @@ fn a_second_screen_over_loopback() {
     // A new device's goes to the right, level with the main display's middle.
     assert_eq!(side_told(&client), Some(Side::Right));
     assert_eq!(seen.lock().unwrap().at, Some((1920, 180)));
-    let s = shown().expect("the computer's own UI knows it has a second screen");
+    // The computer's own UI hears of it right after the device does.
+    wait_for("status", || shown().is_some());
+    let s = shown().unwrap();
     assert_eq!((s.name.as_str(), s.side, s.width), ("iPad", Some(Side::Right), NATIVE.0));
 
     // Nothing done here reaches the computer until the person turns that on.
