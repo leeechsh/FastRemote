@@ -47,7 +47,8 @@
 
 Windows 安装包没有代码签名，SmartScreen 提示时点「更多信息 → 仍要运行」。
 
-手机和平板版（控制端，用来连电脑）单独发布，在 Releases 里找 `uulan Android` / `uulan iOS` 开头的版本：
+手机和平板版（控制端，用来连电脑）FastRemote 还没有发布。能用账号登录的 iOS 版要[自己编译](development.md#android-和-ios)；
+只连局域网里的电脑时，可以用 [uulan 发布的](https://github.com/jizizr/uulan/releases)，找 `uulan Android` / `uulan iOS` 开头的版本：
 
 - `uulan-android-<版本>.apk`：Android 8.0 及以上。第一次安装要允许「安装未知应用」；以后直接装新版 APK 覆盖更新。
 - `uulan-ios-<版本>-unsigned.ipa`：iOS / iPadOS 16 及以上，没有签名：用 AltStore、SideStore 或 Sideloadly 加自己的

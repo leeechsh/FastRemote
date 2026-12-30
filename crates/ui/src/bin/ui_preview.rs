@@ -460,33 +460,33 @@ fn main() {
                         (s.host_on, s.remote.book.allow) = (false, false);
                     }
                     if name == "home-offline" {
-                        s.set_message(true, "「LABWIN-0d6e75」不在线：请确认那台电脑开着，上面的 FastRemote 在运行并且已经登录");
+                        s.set_message(true, "「Desk-PC-7f3a」不在线：请确认那台电脑开着，上面的 FastRemote 在运行并且已经登录");
                     }
                     if name == "home-new-key" {
                         s.remote.new_keys = vec!["Studio-Mac-5e6f".into()];
                     }
                     if name.starts_with("home-") && name != "home-empty" {
-                        s.remote.book.hosts = vec![device("a", "Office-PC-3c4d", "办公室的电脑"), device("c", "LABWIN-0d6e75", "")];
+                        s.remote.book.hosts = vec![device("a", "Office-PC-3c4d", "办公室的电脑"), device("c", "Desk-PC-7f3a", "")];
                         // The account's other computers, as the site tells: one also paired, one new.
-                        s.remote.mates = [("LABWIN-0d6e75", "LabWin", name != "home-offline"), ("Studio-Mac-5e6f", "工作室的 Mac", name == "home-new-key")]
+                        s.remote.mates = [("Desk-PC-7f3a", "书房的电脑", name != "home-offline"), ("Studio-Mac-5e6f", "工作室的 Mac", name == "home-new-key")]
                             .map(|(node, name, online)| uulan_core::account::Mate { node: node.into(), name: name.into(), online: Some(online) })
                             .to_vec();
-                        for (node, name) in [("LABWIN-0d6e75", "LabWin"), ("MacBook-Air-77f0", "")] {
+                        for (node, name) in [("Desk-PC-7f3a", "书房的电脑"), ("MacBook-Air-77f0", "")] {
                             s.cfg.hosts.push(SavedHost {
                                 addr: format!("fastpeer:{node}"),
                                 port: 47800,
                                 name: name.into(),
                                 os: Some(if name.is_empty() { OS_MAC } else { OS_WINDOWS }),
-                                id: if name.is_empty() { String::new() } else { "labwin".into() },
+                                id: if name.is_empty() { String::new() } else { "desk".into() },
                                 ..Default::default()
                             });
                         }
                         // On this network as well, and saved there: another way to it, in 局域网.
                         let addr = std::net::Ipv4Addr::new(192, 168, 1, 30);
                         s.found.retain(|f| f.addr != addr);
-                        s.found.push(Found { addr, name: "LABWIN".into(), os: OS_WINDOWS, id: "labwin".into(), ..s.found[0].clone() });
+                        s.found.push(Found { addr, name: "DESK-PC".into(), os: OS_WINDOWS, id: "desk".into(), ..s.found[0].clone() });
                         s.cfg.hosts.retain(|h| h.addr != addr.to_string());
-                        s.cfg.hosts.push(SavedHost { addr: addr.to_string(), port: 47800, name: "LABWIN".into(), id: "labwin".into(), ..Default::default() });
+                        s.cfg.hosts.push(SavedHost { addr: addr.to_string(), port: 47800, name: "DESK-PC".into(), id: "desk".into(), ..Default::default() });
                     } else if name == "home-empty" {
                         s.remote.book.hosts.clear();
                         s.remote.mates.clear();
@@ -496,14 +496,14 @@ fn main() {
             });
             if page == Page::Home {
                 cx.update_window(tall, |_, window, cx| {
-                    tall_view.update(cx, |v, cx| v.show_mine(matches!(name, "home-open" | "home-offline").then_some("LABWIN-0d6e75"), name == "home-open", window, cx))
+                    tall_view.update(cx, |v, cx| v.show_mine(matches!(name, "home-open" | "home-offline").then_some("Desk-PC-7f3a"), name == "home-open", window, cx))
                 })
                 .unwrap();
             }
             cx.run_until_parked();
             if name == "home-open" {
                 let open = cx.update(|cx| tall_view.read(cx).open_device(cx));
-                assert_eq!(open.as_deref(), Some("LABWIN-0d6e75"), "its form stays open when the search finds it");
+                assert_eq!(open.as_deref(), Some("Desk-PC-7f3a"), "its form stays open when the search finds it");
             }
             cx.update_window(tall, |_, window, cx| window.render_frame(cx)).unwrap();
             let path = format!("{out}/ui-{name}-dark.png");
@@ -511,6 +511,48 @@ fn main() {
             println!("{path}");
         }
         cx.update_window(tall, |_, window, _| window.remove_window()).unwrap();
+
+        // docs/images/home-*.png, for the README.
+        let (small, small_view) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds { origin: Default::default(), size: size(px(1000.), px(660.)) })),
+                        focus: false,
+                        show: false,
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| cx.new(|cx| MainView::new(state.clone(), window, cx)),
+                )
+            })
+            .expect("open window");
+        for (appearance, mode) in [(Appearance::Dark, "dark"), (Appearance::Light, "light")] {
+            cx.update(|cx| {
+                uulan_ui::theme_apply(appearance, cx);
+                state.update(cx, |s, cx| {
+                    s.cfg.ui.appearance = appearance;
+                    s.page = Page::Home;
+                    (s.pairing, s.message, s.host_on, s.host_peer) = (None, None, true, None);
+                    s.remote.book.hosts.clear();
+                    s.cfg.hosts.retain(|h| uulan_core::config::node_of(&h.addr).is_none());
+                    s.remote.mates = [("Desk-PC-7f3a", "书房的电脑", true), ("Studio-Mac-5e6f", "工作室的 Mac", true), ("Office-PC-3c4d", "办公室的电脑", false)]
+                        .map(|(node, name, online)| uulan_core::account::Mate { node: node.into(), name: name.into(), online: Some(online) })
+                        .to_vec();
+                    for (node, name, os) in [("Desk-PC-7f3a", "书房的电脑", OS_WINDOWS), ("Studio-Mac-5e6f", "工作室的 Mac", OS_MAC), ("Office-PC-3c4d", "办公室的电脑", OS_WINDOWS)] {
+                        s.cfg.hosts.push(SavedHost { addr: format!("fastpeer:{node}"), port: 47800, name: name.into(), os: Some(os), ..Default::default() });
+                    }
+                    cx.notify();
+                })
+            });
+            cx.update_window(small, |_, window, cx| small_view.update(cx, |v, cx| v.show_mine(None, false, window, cx))).unwrap();
+            cx.run_until_parked();
+            cx.update_window(small, |_, window, cx| window.render_frame(cx)).unwrap();
+            let path = format!("{out}/ui-home-{mode}.png");
+            cx.capture_screenshot(small).expect("offscreen rendering").save(&path).expect("save png");
+            println!("{path}");
+        }
+        cx.update_window(small, |_, window, _| window.remove_window()).unwrap();
         cx.update(|cx| {
             state.update(cx, |s, _| {
                 (s.remote, s.pairing) = Default::default();
