@@ -55,7 +55,8 @@ final class HomeModel: ObservableObject {
 
     /// How often the login site is asked again which computers the account has.
     private static let matesAgain: TimeInterval = 180
-    /// How long a session is kept in the background: iOS gives about 30 s.
+    /// How long the engine goes on in the background: iOS gives about 30 s. Pulling down the
+    /// notifications counts as background too, and nobody wants to connect anew after that.
     private static let staysAwake: TimeInterval = 25
     /// The other computer's answer to a wrong password starts with this (uulan_core::session).
     private static let wrongPassword = "密码不对"
@@ -150,15 +151,13 @@ final class HomeModel: ObservableObject {
             }
         }
         let task = background
-        // A session is there again if the person is back soon; without one there is nothing to keep.
-        let busy = app?.activeSession != nil || app?.isConnecting == true || pairing != nil
-        DispatchQueue.main.asyncAfter(deadline: .now() + (busy ? Self.staysAwake : 0)) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.staysAwake) { [weak self] in
             guard let self, self.inBackground, self.background == task else { return }
             self.engineAt = nil
             self.work.async {
                 HomeBridge.rest()
-                // (The session hears of its end, and will be taken up again.)
-                DispatchQueue.main.asyncAfter(deadline: .now() + (busy ? 1 : 0)) {
+                // (A session hears of its end, and will be taken up again.)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     if self.background == task { self.endBackground() }
                 }
             }
