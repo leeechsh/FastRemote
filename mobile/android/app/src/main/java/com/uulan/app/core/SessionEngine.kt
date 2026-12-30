@@ -134,11 +134,11 @@ class SessionEngine private constructor(context: Context) {
     private val wifiLatency = WifiLatency(appContext)
     private val clipboardManager = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
 
-    // Received files go to Download/uulan. Android 8-9 only allow that with a storage
+    // Received files go to Download/FastRemote. Android 8-9 only allow that with a storage
     // permission this app doesn't ask for, and Android 10 only with requestLegacyExternalStorage:
     // when the folder can't be written, the app's own Download folder instead (no permission).
     private val downloadDir: File = run {
-        val public = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "uulan")
+        val public = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "FastRemote")
         public.mkdirs()
         if (public.isDirectory && public.canWrite()) {
             public
@@ -960,7 +960,7 @@ class SessionEngine private constructor(context: Context) {
                 lastRemoteClipboardText = text
                 mainHandler.post {
                     runCatching {
-                        clipboardManager?.setPrimaryClip(ClipData.newPlainText("uulan", text))
+                        clipboardManager?.setPrimaryClip(ClipData.newPlainText("FastRemote", text))
                     }
                 }
             }
@@ -1749,7 +1749,7 @@ class SessionEngine private constructor(context: Context) {
                 val src = java.io.File(path)
                 val dir = java.io.File(appContext.cacheDir, "clip").apply { mkdirs() }
                 dir.listFiles()?.forEach { it.delete() }
-                val dst = java.io.File(dir, "uulan-${System.currentTimeMillis()}.png")
+                val dst = java.io.File(dir, "FastRemote-${System.currentTimeMillis()}.png")
                 if (!src.renameTo(dst)) {
                     runCatching { src.copyTo(dst, overwrite = true) }
                     src.delete()
@@ -1762,7 +1762,7 @@ class SessionEngine private constructor(context: Context) {
                     if (gen != hostClipGen.get()) return@post
                     lastClipImageUri = uri
                     runCatching {
-                        clipboardManager?.setPrimaryClip(ClipData.newUri(appContext.contentResolver, "uulan", uri))
+                        clipboardManager?.setPrimaryClip(ClipData.newUri(appContext.contentResolver, "FastRemote", uri))
                         showNotice("已复制对方的图片，可直接粘贴")
                     }
                 }
@@ -1876,9 +1876,9 @@ class SessionEngine private constructor(context: Context) {
     fun downloadDirPath(): String = downloadDir.absolutePath
 
     fun downloadFolderLabel(): String {
-        val public = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "uulan")
+        val public = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "FastRemote")
         return if (downloadDir.absolutePath == public.absolutePath) {
-            "Download/uulan"
+            "Download/FastRemote"
         } else {
             "应用下载目录（路径见「关于」页）"
         }

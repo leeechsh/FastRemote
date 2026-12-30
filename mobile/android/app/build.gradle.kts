@@ -20,11 +20,11 @@ val appVersion: Triple<Int, Int, Int> = run {
 // Release key: Android only installs an update signed with the same key as the installed
 // app, so every release has to be signed with this one key (the debug key differs per
 // machine). From the environment (CI, the ANDROID_KEYSTORE* secrets), else keystore.properties
-// next to settings.gradle.kts, else ~/uulan-android-release.properties (where the key was
+// next to settings.gradle.kts, else ~/fastremote-android-release.properties (where the key was
 // made); without it the release APK is left unsigned instead of being signed with a debug key.
 val releaseKey = run {
     val props = Properties()
-    listOf(rootProject.file("keystore.properties"), File(System.getProperty("user.home"), "uulan-android-release.properties"))
+    listOf(rootProject.file("keystore.properties"), File(System.getProperty("user.home"), "fastremote-android-release.properties"))
         .firstOrNull { it.isFile }?.inputStream()?.use { props.load(it) }
     fun value(env: String, prop: String) = System.getenv(env)?.takeIf { it.isNotBlank() } ?: props.getProperty(prop)
     val file = value("UULAN_ANDROID_KEYSTORE", "storeFile")
@@ -48,9 +48,9 @@ android {
 
     defaultConfig {
         // The app's identity on devices and in stores: it can never change once published.
-        // Same reverse domain as the desktop apps (io.github.jizizr.uulan); the Kotlin package
+        // Same reverse domain as the desktop apps (io.github.leeechsh.fastremote); the Kotlin package
         // (namespace) is separate and stays com.uulan.app.
-        applicationId = "io.github.jizizr.uulan"
+        applicationId = "io.github.leeechsh.fastremote"
         minSdk = 26
         targetSdk = 35
         versionCode = appVersion.first * 10000 + appVersion.second * 100 + appVersion.third

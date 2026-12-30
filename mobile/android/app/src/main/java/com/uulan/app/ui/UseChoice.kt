@@ -30,7 +30,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** Why a computer (DiscoveredHost.secondScreen) can't take a second screen now, or null. */
 fun noSecondScreen(state: String): String? = when (state) {
-    "old" -> "当副屏要先更新那台电脑上的 uulan"
+    "old" -> "当副屏要先更新那台电脑上的 FastRemote"
     "no" -> "当副屏要先在那台电脑的「副屏」页装好驱动"
     else -> null
 }

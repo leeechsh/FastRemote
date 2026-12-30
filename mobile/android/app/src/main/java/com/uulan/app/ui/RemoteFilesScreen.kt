@@ -259,7 +259,7 @@ fun RemoteFilesSheet(
                     insideMargin = PaddingValues(14.dp),
                 ) {
                     Text(
-                        text = "对方的 uulan 版本较旧，不支持浏览文件夹；可在对方电脑上复制文件后使用「接收对方复制的文件」。",
+                        text = "对方的 FastRemote 版本较旧，不支持浏览文件夹；可在对方电脑上复制文件后使用「接收对方复制的文件」。",
                         fontSize = 13.sp,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )

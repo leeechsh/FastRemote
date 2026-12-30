@@ -1067,7 +1067,7 @@ final class SessionViewModel: ObservableObject {
 
     func openRemoteFilesBrowser() {
         guard info.fileBrowse else {
-            showToast("对方的 uulan 版本较旧，不能浏览它的文件；请先更新对方，或在对方电脑上复制文件后用「接收对方复制的文件」", duration: 5.0)
+            showToast("对方的 FastRemote 版本较旧，不能浏览它的文件；请先更新对方，或在对方电脑上复制文件后用「接收对方复制的文件」", duration: 5.0)
             return
         }
         ensureFileLinkAsync { [weak self] ok in

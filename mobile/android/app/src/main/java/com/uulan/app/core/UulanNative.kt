@@ -79,6 +79,9 @@ object UulanNative {
      */
     @JvmStatic external fun networkChanged(network: Long)
 
+    /** Whether this build knows 设备码 (外网直连). */
+    @JvmStatic external fun hasCodes(): Boolean
+
     /** [typed] as a 设备码 is shown; "": it was meant to be one, but is wrong; null: something else. */
     @JvmStatic external fun deviceCode(typed: String): String?
 

@@ -42,7 +42,7 @@ struct AppUpdate: Codable, Equatable {
     var label: String { nightly ? "测试版 \(version)" : version }
 
     /// 发布页上要下的文件。
-    var asset: String { nightly ? "uulan-ios-nightly-unsigned.ipa" : "uulan-ios-\(version)-unsigned.ipa" }
+    var asset: String { nightly ? "FastRemote-ios-nightly-unsigned.ipa" : "FastRemote-ios-\(version)-unsigned.ipa" }
 }
 
 /// 后台检查更新：打开 app 和回到前台时，离上次查成功超过 12 小时就去 GitHub 取一次发布列表，
@@ -152,7 +152,7 @@ final class UpdateChecker: ObservableObject {
     private static func fetchAndCheck(current: String) async -> Result<AppUpdate?, CheckError> {
         var request = URLRequest(url: releasesURL, timeoutInterval: 20)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("uulan-update-check", forHTTPHeaderField: "User-Agent")
+        request.setValue("FastRemote-update-check", forHTTPHeaderField: "User-Agent")
         let body: String
         do {
             // 限流之类的错误页也照样交给 Rust：它看出不是发布列表，会把开头带进错误消息里。

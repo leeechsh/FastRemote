@@ -166,6 +166,12 @@ pub extern "system" fn Java_com_uulan_app_core_UulanNative_networkChanged(_env: 
     uulan_p2p::network_changed(network as u64);
 }
 
+/// Whether this build knows 设备码 (外网直连).
+#[no_mangle]
+pub extern "system" fn Java_com_uulan_app_core_UulanNative_hasCodes(_env: JNIEnv, _class: JClass) -> jni::sys::jboolean {
+    cfg!(feature = "p2p").into()
+}
+
 /// See `device_code_impl`.
 #[no_mangle]
 pub extern "system" fn Java_com_uulan_app_core_UulanNative_deviceCode<'a>(

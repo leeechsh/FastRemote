@@ -81,13 +81,13 @@ Android 的是矢量图，要手动改 `ic_launcher_bg.xml` 和 `ic_launcher_fg.
 
 ```bash
 tools/build-android.sh        # Rust 库（NDK）、单元测试、debug APK；要 Android SDK 和 NDK、JDK 17+
-tools/package-android.sh      # 正式签名的 dist/uulan-android-<版本>.apk
+tools/package-android.sh      # 正式签名的 dist/FastRemote-android-<版本>.apk
 tools/build-ios.sh            # Rust 库、模拟器构建；要 Xcode 和 XcodeGen（brew install xcodegen）
-tools/package-ios-ipa.sh      # 未签名的 dist/uulan-ios-<版本>-unsigned.ipa
+tools/package-ios-ipa.sh      # 未签名的 dist/FastRemote-ios-<版本>-unsigned.ipa
 ```
 
-Android 每个版本都要用同一把签名密钥，否则装过的人没法覆盖更新：密钥是 `~/uulan-android-release.jks`，
-密码在 `~/uulan-android-release.properties`（Gradle 自动读，也可以放 `mobile/android/keystore.properties`），
+Android 每个版本都要用同一把签名密钥，否则装过的人没法覆盖更新：密钥是 `~/fastremote-android-release.jks`，
+密码在 `~/fastremote-android-release.properties`（Gradle 自动读，也可以放 `mobile/android/keystore.properties`），
 CI 用仓库 Secrets `ANDROID_KEYSTORE`（jks 的 base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、
 `ANDROID_KEY_PASSWORD`。这两个文件要另外备份：丢了就只能换包名重新发布。`tools/package-android.sh` 会核对 APK
 的证书是不是这把密钥的。iOS 没有 Apple 开发者账号，只发未签名的 IPA。

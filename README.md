@@ -17,9 +17,6 @@ FastRemote 是低延迟的远程桌面。在几台电脑上登录同一个账号
 - **清晰流畅**：原生分辨率，最高 144 fps，画面的采集、编解码和显示都由 GPU 完成。
 - **不登录也能用**：在同一个局域网里，可以直接连接搜索到的电脑。
 
-> [!NOTE]
-> 这里介绍的是 `main` 分支。首页和在线状态会随下一个版本发布；v1.4.1 里没有「首页」，账号里的电脑列在「设备」页。
-
 ## 安装
 
 | 平台 | 系统要求 | 下载 |
@@ -33,12 +30,12 @@ FastRemote 是低延迟的远程桌面。在几台电脑上登录同一个账号
 - **Windows**：在 SmartScreen 提示中选择「更多信息 → 仍要运行」。
 - **macOS**：在「系统设置 → 隐私与安全性」中点「仍要打开」。
 
-手机和平板只能当控制端，目前还没有发布安装包：
+手机和平板只能当控制端，在 Releases 里单独下载：
 
-| 平台 | 账号登录 | 现在怎么装 |
+| 平台 | 账号登录 | 下载 |
 |---|---|---|
-| iOS / iPadOS 16 | 支持 | 用 Xcode [自己编译](docs/development.md#android-和-ios) |
-| Android 8.0 | 还不支持，只能连局域网里的电脑 | 自己编译，或用 [uulan 的 APK](https://github.com/jizizr/uulan/releases/tag/android-v0.3.0) |
+| iOS / iPadOS 16 | 支持 | [FastRemote iOS](https://github.com/leeechsh/FastRemote/releases?q=FastRemote+iOS)，没有签名，要用 AltStore、SideStore 或 Sideloadly 加自己的 Apple ID 安装 |
+| Android 8.0 | 还不支持，只能连局域网里的电脑 | [FastRemote Android](https://github.com/leeechsh/FastRemote/releases?q=FastRemote+Android) |
 
 ## 开始使用
 

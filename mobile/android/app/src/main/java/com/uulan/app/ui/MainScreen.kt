@@ -68,7 +68,7 @@ fun MainScreen(
         Scaffold(
             topBar = {
                 TopAppBar(
-                    title = "uulan",
+                    title = "FastRemote",
                     largeTitle = titles[selectedTab],
                     scrollBehavior = scrollBehavior,
                     actions = {

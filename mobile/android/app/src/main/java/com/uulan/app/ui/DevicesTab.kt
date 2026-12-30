@@ -168,7 +168,7 @@ fun DevicesTab(
                             val text = when {
                                 !uiState.looked -> "正在找…"
                                 !uiState.onLan -> "没连 Wi-Fi"
-                                else -> "没有搜到电脑，对方要开着 uulan"
+                                else -> "没有搜到电脑，对方要开着 FastRemote"
                             }
                             Text(
                                 text,
@@ -182,13 +182,15 @@ fun DevicesTab(
                 }
             }
 
-            item(key = "internet") {
+            val away = uiState.devices.filter { it.far }
+            if (hasCodes || away.isNotEmpty()) item(key = "internet") {
                 CenteredColumn {
-                    val away = uiState.devices.filter { it.far }
-                    AreaHeader(SessionIcons.Globe, "外网", if (away.isEmpty()) null else "设备码在哪") { showWhere = !showWhere }
+                    AreaHeader(SessionIcons.Globe, "外网", if (away.isEmpty() || !hasCodes) null else "设备码在哪") { showWhere = !showWhere }
                     Card(modifier = Modifier.fillMaxWidth()) {
-                        CodeField(UulanNative::deviceCode) { target = engine.deviceAt(it) }
-                        if (away.isEmpty() || showWhere) WhereTheCodeIs()
+                        if (hasCodes) {
+                            CodeField(UulanNative::deviceCode) { target = engine.deviceAt(it) }
+                            if (away.isEmpty() || showWhere) WhereTheCodeIs()
+                        }
                         away.forEach { DeviceItem(it, false, uiState.looked, prefs.screenOf) { target = it } }
                     }
                     Spacer(Modifier.height(4.dp))
@@ -266,6 +268,9 @@ fun DevicesTab(
     }
 }
 
+/** This build knows 设备码 (外网直连). */
+private val hasCodes by lazy { UulanNative.hasCodes() }
+
 private fun KnownDevice.wasScreen(screenOf: Set<String>): Boolean =
     "$addr:$port" in screenOf || saved.any { "${it.addr}:${it.port}" in screenOf }
 
@@ -305,7 +310,7 @@ private fun UpdateBanner(
         insideMargin = PaddingValues(14.dp),
     ) {
         Text(
-            text = if (update.nightly) "有新的测试版（${update.version}）" else "uulan 有新版本 ${update.version}",
+            text = if (update.nightly) "有新的测试版（${update.version}）" else "FastRemote 有新版本 ${update.version}",
             color = MiuixTheme.colorScheme.primary,
             fontSize = 16.sp,
             fontWeight = FontWeight.Medium,

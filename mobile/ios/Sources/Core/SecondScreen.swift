@@ -30,7 +30,7 @@ extension DiscoveredHost {
     /// Why it can't take a second screen now, or nil.
     var noSecondScreen: String? {
         switch secondScreen {
-        case "old": return "当副屏要先更新那台电脑上的 uulan"
+        case "old": return "当副屏要先更新那台电脑上的 FastRemote"
         case "no": return "当副屏要先在那台电脑的「副屏」页装好驱动"
         default: return nil
         }

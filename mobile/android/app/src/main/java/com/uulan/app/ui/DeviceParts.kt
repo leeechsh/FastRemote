@@ -224,7 +224,7 @@ fun WhereTheCodeIs(modifier: Modifier = Modifier) {
         Box(contentAlignment = Alignment.TopStart) {
             Canvas(
                 Modifier.widthIn(max = 420.dp).fillMaxWidth().aspectRatio(340f / 196f)
-                    .semantics { contentDescription = "另一台电脑上 uulan 的「本机」页：打开「外网」，下面就是设备码" },
+                    .semantics { contentDescription = "另一台电脑上 FastRemote 的「本机」页：打开「外网」，下面就是设备码" },
             ) {
                 val k = size.width / 340f
                 fun at(x: Float, y: Float) = Offset(x * k, y * k)

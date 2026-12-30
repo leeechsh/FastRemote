@@ -69,7 +69,7 @@ fun AboutTab(
     ) {
         item(key = "app_info") {
             AboutCenteredGroup {
-                SmallTitle(text = "uulan")
+                SmallTitle(text = "FastRemote")
                 Card(modifier = Modifier.fillMaxWidth()) {
                     BasicComponent(
                         title = "版本",

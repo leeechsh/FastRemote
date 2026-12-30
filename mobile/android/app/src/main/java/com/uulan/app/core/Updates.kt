@@ -21,7 +21,7 @@ data class AppUpdate(
     val label: String get() = if (nightly) "测试版 $version" else version
 
     /** 发布页上要下的文件。 */
-    val asset: String get() = if (nightly) "uulan-android-nightly.apk" else "uulan-android-$version.apk"
+    val asset: String get() = if (nightly) "FastRemote-android-nightly.apk" else "FastRemote-android-$version.apk"
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("version", version)
@@ -126,7 +126,7 @@ internal class UpdateStore(context: Context) {
                 connectTimeout = 10_000
                 readTimeout = 20_000
                 setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("User-Agent", "uulan-update-check")
+                setRequestProperty("User-Agent", "FastRemote-update-check")
             }
             try {
                 // 限流之类的错误页也读出来：Rust 看出它不是发布列表，会把开头带进错误消息里。

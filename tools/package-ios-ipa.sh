@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the iOS app unsigned: dist/uulan-ios-<version>-unsigned.ipa (version: MARKETING_VERSION
+# Builds the iOS app unsigned: dist/FastRemote-ios-<version>-unsigned.ipa (version: MARKETING_VERSION
 # in mobile/ios/project.yml). No Apple developer account: people install it by signing it with
 # their own Apple ID (AltStore, SideStore, Sideloadly) or with TrollStore.
 #   tools/package-ios-ipa.sh             Rust library, then the app
@@ -51,5 +51,5 @@ fi
 (cd "$work" && zip -qry uulan.ipa Payload)
 
 mkdir -p "$ROOT/dist"
-mv -f "$work/uulan.ipa" "$ROOT/dist/uulan-ios-$version-unsigned.ipa"
-echo "dist/uulan-ios-$version-unsigned.ipa ($version, build $build, unsigned)"
+mv -f "$work/uulan.ipa" "$ROOT/dist/FastRemote-ios-$version-unsigned.ipa"
+echo "dist/FastRemote-ios-$version-unsigned.ipa ($version, build $build, unsigned)"

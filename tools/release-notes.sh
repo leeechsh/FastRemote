@@ -19,6 +19,7 @@
 #   anything else -> 其他 (docs, ci, build, refactor, test, chore, and subjects without a type)
 # "chore(release): …" (the version bump) is left out. "type!: …" marks a change that doesn't
 # work with older versions: listed with 「不兼容」 in front.
+# tools/release-notes/TAG.md, if there is one, is used instead of the list of commits.
 # Commits from before this convention take their entries from tools/release-notes-overrides.txt.
 set -euo pipefail
 tag=${1:?usage: tools/release-notes.sh TAG}
@@ -105,16 +106,21 @@ section() {
   printf -- '- %s\n' "$@"
   printf '\n'
 }
-section 功能 ${feat[@]+"${feat[@]}"}
-section 修复 ${fix[@]+"${fix[@]}"}
-section 其他 ${other[@]+"${other[@]}"}
+if [[ -f $root/tools/release-notes/$tag.md ]]; then
+  cat "$root/tools/release-notes/$tag.md"
+  echo
+else
+  section 功能 ${feat[@]+"${feat[@]}"}
+  section 修复 ${fix[@]+"${fix[@]}"}
+  section 其他 ${other[@]+"${other[@]}"}
+fi
 
 case $app in
 android)
   cat <<EOF
 ## 下载
 
-- \`uulan-android-$version.apk\`：Android 8.0 及以上的手机和平板。下载后打开安装，第一次要允许浏览器或文件管理器「安装未知应用」。
+- \`FastRemote-android-$version.apk\`：Android 8.0 及以上的手机和平板。下载后打开安装，第一次要允许浏览器或文件管理器「安装未知应用」。
   以后的版本直接安装新的 APK 覆盖更新，设置和连接过的电脑都保留（每个版本都用同一个签名，所以能覆盖安装）。
 EOF
   ;;
@@ -122,7 +128,7 @@ ios)
   cat <<EOF
 ## 下载
 
-- \`uulan-ios-$version-unsigned.ipa\`：iPhone 和 iPad，iOS / iPadOS 16 及以上。没有签名，要自己签名安装：用 AltStore、SideStore
+- \`FastRemote-ios-$version-unsigned.ipa\`：iPhone 和 iPad，iOS / iPadOS 16 及以上。没有签名，要自己签名安装：用 AltStore、SideStore
   或 Sideloadly 加上自己的 Apple ID 安装（免费 Apple ID 签的 7 天后过期，要续签，AltStore / SideStore 可以自动续签），
   或者在支持的系统版本上用 TrollStore 安装（不用续签）。第一次打开要允许「本地网络」，否则找不到也连不上局域网里的电脑。
 EOF

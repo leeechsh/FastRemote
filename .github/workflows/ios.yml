@@ -100,8 +100,8 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: uulan-ios
-          path: dist/uulan-ios-*-unsigned.ipa
+          name: FastRemote-ios
+          path: dist/FastRemote-ios-*-unsigned.ipa
           if-no-files-found: error
 
       # Not marked "Latest": that stays the desktop release, which the README's links point to.
@@ -113,6 +113,6 @@ jobs:
           version=${GITHUB_REF_NAME#ios-v}
           tools/release-notes.sh "$GITHUB_REF_NAME" > notes.md && cat notes.md
           cd dist
-          shasum -a 256 "uulan-ios-$version-unsigned.ipa" > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "uulan iOS $version" \
-            --latest=false --notes-file ../notes.md "uulan-ios-$version-unsigned.ipa" SHA256SUMS
+          shasum -a 256 "FastRemote-ios-$version-unsigned.ipa" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "FastRemote iOS $version" \
+            --latest=false --notes-file ../notes.md "FastRemote-ios-$version-unsigned.ipa" SHA256SUMS

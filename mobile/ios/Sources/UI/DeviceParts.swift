@@ -194,7 +194,7 @@ struct WhereTheCodeIs: View {
             .aspectRatio(340.0 / 196, contentMode: .fit)
             .frame(maxWidth: 420)
             .accessibilityElement()
-            .accessibilityLabel("另一台电脑上 uulan 的「本机」页：打开「外网」，下面就是设备码")
+            .accessibilityLabel("另一台电脑上 FastRemote 的「本机」页：打开「外网」，下面就是设备码")
             Text("在另一台电脑的「本机」页打开")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)

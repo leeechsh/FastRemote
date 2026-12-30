@@ -78,8 +78,8 @@ jobs:
       - name: Tests and debug APK
         run: tools/build-android.sh
 
-      # Signed with uulan's Android release key (the ANDROID_KEYSTORE* secrets; the original is
-      # ~/uulan-android-release.jks on the maintainer's Mac). Android installs an update only over
+      # Signed with FastRemote's Android release key (the ANDROID_KEYSTORE* secrets; the original is
+      # ~/fastremote-android-release.jks on the maintainer's Mac). Android installs an update only over
       # an app signed with the same key, so a release without it fails instead of shipping an APK
       # nobody can update to.
       - name: Signed release APK
@@ -91,7 +91,7 @@ jobs:
           UULAN_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE" ]; then
-            echo "::error::no ANDROID_KEYSTORE secret: a release must be signed with the uulan release key"
+            echo "::error::no ANDROID_KEYSTORE secret: a release must be signed with the FastRemote release key"
             exit 1
           fi
           export UULAN_ANDROID_KEYSTORE="$RUNNER_TEMP/uulan-release.jks"
@@ -101,10 +101,10 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: uulan-android
+          name: FastRemote-android
           path: |
             mobile/android/app/build/outputs/apk/debug/app-debug.apk
-            dist/uulan-android-*.apk
+            dist/FastRemote-android-*.apk
           if-no-files-found: error
 
       # Not marked "Latest": that stays the desktop release, which the README's links point to.
@@ -116,6 +116,6 @@ jobs:
           version=${GITHUB_REF_NAME#android-v}
           tools/release-notes.sh "$GITHUB_REF_NAME" > notes.md && cat notes.md
           cd dist
-          sha256sum "uulan-android-$version.apk" > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "uulan Android $version" \
-            --latest=false --notes-file ../notes.md "uulan-android-$version.apk" SHA256SUMS
+          sha256sum "FastRemote-android-$version.apk" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "FastRemote Android $version" \
+            --latest=false --notes-file ../notes.md "FastRemote-android-$version.apk" SHA256SUMS
