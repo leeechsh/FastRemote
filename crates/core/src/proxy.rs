@@ -15,6 +15,7 @@
 //! picture behind it.
 
 use crate::engine::{self, Batch, Info, Key, Path, Priority, Session, ECLOSED, ETIMEDOUT, ON_CLOSED, ON_OPEN, ON_PATH, ON_PENDING, ON_READABLE, ON_RECOVERY};
+use crate::link::Stream;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
@@ -207,7 +208,7 @@ pub fn serve() -> io::Result<Via> {
 
 struct Served {
     s: Session,
-    out: Mutex<TcpStream>,
+    out: Mutex<Stream>,
     /// The connection to the app is gone.
     gone: AtomicBool,
     /// The sticky events seen (PENDING, OPEN, CLOSED).
@@ -304,6 +305,7 @@ fn serve_one(mut tcp: TcpStream, key: &Key) -> io::Result<()> {
     };
     write_frame(&mut tcp, S_CONNECTED, &[&[0]])?;
     tcp.set_read_timeout(None)?;
+    let tcp = Stream::from(tcp);
     let mut from_app = tcp.try_clone()?;
     let c = Arc::new(Served { s, out: Mutex::new(tcp), gone: AtomicBool::new(false), seen: AtomicU32::new(0), streams: Mutex::default() });
     {
@@ -500,6 +502,7 @@ pub fn call(via: &Via, node: &str, expected: Option<&Key>, hello: &[u8]) -> Resu
     }
     tcp.set_read_timeout(None).map_err(unreachable)?;
     let shared = Arc::new(Shared::default());
+    let tcp = Stream::from(tcp);
     let mut from_host = tcp.try_clone().map_err(unreachable)?;
     let sh = shared.clone();
     std::thread::Builder::new()
@@ -518,7 +521,7 @@ pub fn call(via: &Via, node: &str, expected: Option<&Key>, hello: &[u8]) -> Resu
 
 /// A session of the host's engine, as this process sees it.
 pub struct Remote {
-    out: Mutex<TcpStream>,
+    out: Mutex<Stream>,
     shared: Arc<Shared>,
 }
 

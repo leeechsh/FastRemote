@@ -5,17 +5,21 @@
 use crate::engine;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub enum Stream {
-    Tcp(TcpStream),
+    /// One socket handle for all of them, not `TcpStream::try_clone`: on Windows one of those in a
+    /// hundred takes its connection for not connected. Shutting that one down fails, and the other
+    /// side never hears that the connection is over.
+    Tcp(Arc<TcpStream>),
     #[cfg(not(target_arch = "wasm32"))]
     Engine(engine::Stream),
 }
 
 impl From<TcpStream> for Stream {
     fn from(s: TcpStream) -> Self {
-        Stream::Tcp(s)
+        Stream::Tcp(Arc::new(s))
     }
 }
 
@@ -29,7 +33,7 @@ impl From<engine::Stream> for Stream {
 impl Stream {
     pub fn try_clone(&self) -> io::Result<Stream> {
         Ok(match self {
-            Stream::Tcp(s) => Stream::Tcp(s.try_clone()?),
+            Stream::Tcp(s) => Stream::Tcp(s.clone()),
             #[cfg(not(target_arch = "wasm32"))]
             Stream::Engine(s) => Stream::Engine(s.clone()),
         })
@@ -90,7 +94,7 @@ impl Stream {
 impl Read for Stream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
-            Stream::Tcp(s) => s.read(buf),
+            Stream::Tcp(s) => (&**s).read(buf),
             #[cfg(not(target_arch = "wasm32"))]
             Stream::Engine(s) => s.read(buf),
         }
@@ -100,7 +104,7 @@ impl Read for Stream {
 impl Write for Stream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
-            Stream::Tcp(s) => s.write(buf),
+            Stream::Tcp(s) => (&**s).write(buf),
             #[cfg(not(target_arch = "wasm32"))]
             Stream::Engine(s) => s.write(buf),
         }
