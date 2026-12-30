@@ -159,6 +159,10 @@ impl MainView {
     pub(super) fn moved_pick(&self, s: &AppState) -> Option<Pick> {
         let p = self.picked.as_ref()?;
         let (addr, port) = &p.at;
+        // One of 首页 has no address: the engine finds the way to it, on this network too.
+        if node_of(addr).is_some() {
+            return None;
+        }
         if s.found_for(addr, *port).is_some() || s.session_for(addr, *port).is_some() {
             return None;
         }

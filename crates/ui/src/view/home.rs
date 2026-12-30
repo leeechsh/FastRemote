@@ -442,6 +442,12 @@ impl MainView {
         cx.notify();
     }
 
+    /// For the preview tool: the device whose form shows.
+    #[cfg(feature = "preview")]
+    pub fn open_device(&self, cx: &App) -> Option<String> {
+        self.state.read(cx).my_devices().into_iter().map(|d| d.node).find(|n| self.is_open(n, cx))
+    }
+
     /// For the preview tool: one that was picked, its form open or not.
     #[cfg(feature = "preview")]
     pub fn show_mine(&mut self, node: Option<&str>, open: bool, window: &mut Window, cx: &mut Context<Self>) {

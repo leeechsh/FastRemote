@@ -477,9 +477,16 @@ fn main() {
                                 port: 47800,
                                 name: name.into(),
                                 os: Some(if name.is_empty() { OS_MAC } else { OS_WINDOWS }),
+                                id: if name.is_empty() { String::new() } else { "labwin".into() },
                                 ..Default::default()
                             });
                         }
+                        // On this network as well, and saved there: another way to it, in 局域网.
+                        let addr = std::net::Ipv4Addr::new(192, 168, 1, 30);
+                        s.found.retain(|f| f.addr != addr);
+                        s.found.push(Found { addr, name: "LABWIN".into(), os: OS_WINDOWS, id: "labwin".into(), ..s.found[0].clone() });
+                        s.cfg.hosts.retain(|h| h.addr != addr.to_string());
+                        s.cfg.hosts.push(SavedHost { addr: addr.to_string(), port: 47800, name: "LABWIN".into(), id: "labwin".into(), ..Default::default() });
                     } else if name == "home-empty" {
                         s.remote.book.hosts.clear();
                         s.remote.mates.clear();
@@ -494,6 +501,10 @@ fn main() {
                 .unwrap();
             }
             cx.run_until_parked();
+            if name == "home-open" {
+                let open = cx.update(|cx| tall_view.read(cx).open_device(cx));
+                assert_eq!(open.as_deref(), Some("LABWIN-0d6e75"), "its form stays open when the search finds it");
+            }
             cx.update_window(tall, |_, window, cx| window.render_frame(cx)).unwrap();
             let path = format!("{out}/ui-{name}-dark.png");
             cx.capture_screenshot(tall).expect("offscreen rendering").save(&path).expect("save png");
