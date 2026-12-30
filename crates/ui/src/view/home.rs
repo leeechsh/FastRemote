@@ -212,8 +212,6 @@ impl MainView {
         let addr = format!("{SCHEME}{}", d.node);
         let session = s.session_for(&addr, DEFAULT_PORT).map(|r| r.connected());
         let new_key = s.remote.new_keys.contains(&d.node);
-        let id = d.saved.as_ref().map(|h| h.id.as_str()).unwrap_or_default();
-        let near = !id.is_empty() && s.found.iter().any(|f| f.id == id);
         let named = !d.name.is_empty() && d.name != d.node;
         let mut parts = vec![if named { d.node.clone() } else { "经网关连接".into() }];
         match session {
@@ -233,8 +231,7 @@ impl MainView {
                 h_flex()
                     .gap_2()
                     .child(div().font_weight(FontWeight::MEDIUM).child(title))
-                    .when(!os.is_empty(), |d| d.child(tag(os, &theme)))
-                    .when(near, |d| d.child(tag("在同一局域网", &theme).text_color(theme.link))),
+                    .when(!os.is_empty(), |d| d.child(tag(os, &theme))),
             )
             .child(div().text_sm().text_color(if new_key { theme.warning } else { theme.muted_foreground }).child(parts.join("  ·  ")));
         let action = match session {
