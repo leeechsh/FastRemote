@@ -342,7 +342,7 @@ public enum ViewerStatsFormatter {
         ]
     }
 
-    /// UI_SPEC.md: 宽×高 编码 · N fps · RTT N ms · N Mbit/s
+    /// UI_SPEC.md: 宽×高 编码 · N fps · RTT N ms · N Mbit/s. `path` follows the RTT.
     public static func format(
         width: Int,
         height: Int,
@@ -351,13 +351,14 @@ public enum ViewerStatsFormatter {
         regions: Bool = false,
         fps: Double,
         rttUs: UInt64,
-        mbps: Double
+        mbps: Double,
+        path: String = ""
     ) -> String {
         let codec = ViewerCodecLabel.label(hevc: hevc, chroma444: chroma444, regions: regions)
         let rttMs = Double(rttUs) / 1000.0
         let rttStr = rttMs < 1.0 && rttMs > 0 ? String(format: "%.1f", rttMs) : String(format: "%.0f", rttMs)
         let mbpsStr = mbps < 10.0 ? String(format: "%.1f", mbps) : String(format: "%.0f", mbps)
-        return String(format: "%d×%d %@ · %.0f fps · RTT %@ ms · %@ Mbit/s", width, height, codec, fps, rttStr, mbpsStr)
+        return String(format: "%d×%d %@ · %.0f fps · RTT %@ ms%@ · %@ Mbit/s", width, height, codec, fps, rttStr, path.isEmpty ? "" : " \(path)", mbpsStr)
     }
 }
 

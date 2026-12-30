@@ -20,6 +20,8 @@ struct MobileStatsSnapshot {
     var fps: Int = 0
     var rttMs: Int = 0
     var mbps: Double = 0.0
+    /// How it reaches the computer (直连, 中继…); empty on the local network without the gateway.
+    var path: String = ""
 }
 
 @MainActor
@@ -399,7 +401,8 @@ final class SessionViewModel: ObservableObject {
                     chroma444: info.chroma444,
                     fps: Double(statsSnapshot.fps),
                     rttUs: UInt64(max(0, statsSnapshot.rttMs)) * 1000,
-                    mbps: statsSnapshot.mbps
+                    mbps: statsSnapshot.mbps,
+                    path: statsSnapshot.path
                 )
             }
             if !chroma444 {
@@ -515,7 +518,8 @@ final class SessionViewModel: ObservableObject {
             codecLabel: ViewerCodecLabel.label(hevc: info.hevc, chroma444: info.chroma444),
             fps: Int(fps.rounded()),
             rttMs: Int(st.rttUs / 1000),
-            mbps: mbps
+            mbps: mbps,
+            path: st.path
         )
 
         statsText = ViewerStatsFormatter.format(
@@ -525,7 +529,8 @@ final class SessionViewModel: ObservableObject {
             chroma444: info.chroma444,
             fps: fps,
             rttUs: st.rttUs,
-            mbps: mbps
+            mbps: mbps,
+            path: st.path
         )
     }
 

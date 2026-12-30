@@ -423,7 +423,7 @@ struct SessionPanel: View {
     @ViewBuilder private var more: some View {
         PanelCard {
             PanelRow(title: "文件传输") { go(.files) }
-            PanelRow(title: "网络状态", value: "\(viewModel.statsSnapshot.rttMs) ms") { go(.network) }
+            PanelRow(title: "网络状态", value: [viewModel.statsSnapshot.path, "\(viewModel.statsSnapshot.rttMs) ms"].filter { !$0.isEmpty }.joined(separator: " · ")) { go(.network) }
             PanelRow(title: "自动隐藏工具栏", value: viewModel.mobilePrefs.toolbarHiding.label) { go(.toolbar) }
         }
         PanelCard {
@@ -462,6 +462,7 @@ struct SessionPanel: View {
     @ViewBuilder private var network: some View {
         let s = viewModel.statsSnapshot
         PanelCard {
+            if !s.path.isEmpty { fact("连接方式", s.path) }
             fact("往返延迟", "\(s.rttMs) ms")
             fact("画面", "\(s.width)×\(s.height)")
             fact("帧率", "\(s.fps) 帧")

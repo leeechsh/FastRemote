@@ -333,6 +333,7 @@ struct SessionControlsOverlay: View {
             String(format: "%.1f Mbps", s.mbps),
             "RTT \(s.rttMs)ms",
         ]
+        if !s.path.isEmpty { lines.append(s.path) }
         if s.height > 0 { lines.append("\(s.width)×\(s.height)") }
         if !s.codecLabel.isEmpty { lines.append(s.codecLabel) }
         // In the corner above the camera, clear of the screen's rounding.

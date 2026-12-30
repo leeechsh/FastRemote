@@ -326,7 +326,8 @@ enum MobileBridge {
             stats: { h in
                 var frames: UInt64 = 0, bytes: UInt64 = 0, rtt: UInt64 = 0
                 uulan_net_stats(h, &frames, &bytes, &rtt)
-                return ViewerStats(frames: Int(frames), bytes: Int(bytes), rttUs: rtt)
+                return ViewerStats(frames: Int(frames), bytes: Int(bytes), rttUs: rtt,
+                                   path: uulan_net_path(h).map { String(cString: $0) } ?? "")
             },
             audioFormat: { h in
                 var rate: UInt32 = 0, ch: UInt16 = 0
