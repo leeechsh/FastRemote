@@ -221,6 +221,8 @@ final class AppState: ObservableObject {
     @Published var activeSession: SessionViewModel?
     /// 检查更新（自己是 ObservableObject：看它的界面直接观察它）。
     let updates = UpdateChecker()
+    /// 首页: the account and its computers (likewise).
+    let home = HomeModel()
 
     private var connectionEpoch: UInt64 = 0
     private var saveConfigWork: DispatchWorkItem?
@@ -251,9 +253,11 @@ final class AppState: ObservableObject {
             Int(max(px.width, px.height)), Int(min(px.width, px.height)), Int(UIScreen.main.nativeScale * 100)
         )
         arrange()
+        home.start(app: self)
         network = NetworkWatch { [weak self] onLan in
             MainActor.assumeIsolated {
                 self?.onLan = onLan
+                self?.home.networkChanged()
                 if self?.activeSession == nil { self?.refreshDiscovery() }
             }
         }
@@ -311,7 +315,7 @@ final class AppState: ObservableObject {
     func refreshDiscovery() {
         guard !isDiscovering else { return }
         isDiscovering = true
-        let saved = config.hosts
+        let saved = config.hosts.filter { !$0.viaGateway }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let found = MobileBridge.discover(port: 47800, saved: saved, timeoutMs: 800)
             DispatchQueue.main.async {
@@ -326,10 +330,12 @@ final class AppState: ObservableObject {
 
     /// Sorts the computers into their areas again: something was found, or is kept or forgotten.
     private func arrange() {
-        let (devices, moved) = MobileBridge.devices(hosts: config.hosts, found: found, looked: looked)
+        // (Those reached through the gateway are on 首页, and stay as they are.)
+        let mine = config.hosts.filter(\.viaGateway), here = config.hosts.filter { !$0.viaGateway }
+        let (devices, moved) = MobileBridge.devices(hosts: here, found: found, looked: looked)
         self.devices = devices
-        if let moved, moved != config.hosts {
-            config.hosts = moved
+        if let moved, moved != here {
+            config.hosts = (moved + mine).sorted { $0.lastUsed > $1.lastUsed }
             saveConfig()
         }
     }
@@ -351,6 +357,7 @@ final class AppState: ObservableObject {
         }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        if HomeBridge.isGateway(trimmed) { return (trimmed, defaultPort) }
         // IPv6 [addr]:port
         if trimmed.hasPrefix("["), let closeIdx = trimmed.firstIndex(of: "]") {
             let host = String(trimmed[trimmed.index(after: trimmed.startIndex)..<closeIdx])
@@ -458,7 +465,9 @@ final class AppState: ObservableObject {
             do {
                 var params = controlParams
                 if let secondScreen, let screen {
-                    let os = knownOS ?? MobileBridge.hostOS(addr: parsed.host, port: parsed.port) ?? P.osMac
+                    // (0: not known. The gateway doesn't tell.)
+                    let os = knownOS ?? (HomeBridge.isGateway(parsed.host) ? 0
+                        : MobileBridge.hostOS(addr: parsed.host, port: parsed.port) ?? P.osMac)
                     guard let p = MobileBridge.secondScreenParams(
                         settings: settings, text: secondScreen.text, host: parsed.host, port: parsed.port,
                         password: password, hostOS: os, screen: screen, deviceName: deviceName
@@ -521,6 +530,7 @@ final class AppState: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self, self.connectionEpoch == epoch else { return }
                     self.isConnecting = false
+                    if self.home.failed(addr: parsed.host, why: "\(error)") { return }
                     self.connectError = "\(error)"
                 }
             }
@@ -535,7 +545,8 @@ final class AppState: ObservableObject {
     private func rememberHost(_ host: SavedHostEntry) {
         // (By its own id, wherever it was before.)
         var hosts = config.hosts.filter {
-            $0.id != host.id && !($0.deviceId != nil && $0.deviceId == host.deviceId && $0.port == host.port)
+            $0.id != host.id && !($0.deviceId != nil && $0.deviceId == host.deviceId && $0.port == host.port
+                && $0.viaGateway == host.viaGateway)
         }
         hosts.insert(host, at: 0)
         config.hosts = Array(hosts.prefix(20))

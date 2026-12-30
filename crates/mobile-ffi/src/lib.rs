@@ -14,6 +14,7 @@
 //! callback must not block), events from `viewer-events`. `release` is called once both are
 //! done, after which none follow.
 
+mod home;
 #[cfg(target_os = "android")]
 mod jni_android;
 
@@ -1542,13 +1543,22 @@ pub unsafe extern "C" fn uulan_viewer_clear_files(viewer: u64) {
     clear_viewer_shelf(viewer);
 }
 
-pub(crate) fn viewer_file_connect_impl(viewer: u64, host: &str, port: u16, token: u32) -> Result<(), String> {
+/// Where the file connection goes. A session through the gateway has no address: `FileLink` takes
+/// one more channel of it.
+fn file_addr(host: &str, port: u16) -> Result<std::net::SocketAddr, String> {
     let port = if port == 0 { DEFAULT_PORT } else { port };
-    let addr = (host, port)
+    if uulan_core::remote::node_of(host).is_some() {
+        return Ok((std::net::Ipv4Addr::UNSPECIFIED, port).into());
+    }
+    (host, port)
         .to_socket_addrs()
         .ok()
         .and_then(|mut a| a.find(|a| a.is_ipv4()))
-        .ok_or_else(|| format!("找不到 {host}"))?;
+        .ok_or_else(|| format!("找不到 {host}"))
+}
+
+pub(crate) fn viewer_file_connect_impl(viewer: u64, host: &str, port: u16, token: u32) -> Result<(), String> {
+    let addr = file_addr(host, port)?;
 
     // Progress and notices go to the session bound with uulan_viewer_bind_net (the phones);
     // without one (the Mac) they are only logged.
@@ -1861,6 +1871,12 @@ mod tests {
     fn test_lock() -> std::sync::MutexGuard<'static, ()> {
         static TEST_LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
         TEST_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn files_go_through_the_gateway_with_their_session() {
+        assert!(file_addr("fastpeer:Office-PC-1", 47800).unwrap().ip().is_unspecified());
+        assert_eq!(file_addr("127.0.0.1", 0).unwrap(), std::net::SocketAddr::from(([127, 0, 0, 1], DEFAULT_PORT)));
     }
 
     #[test]

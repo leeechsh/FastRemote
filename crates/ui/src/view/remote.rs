@@ -32,13 +32,7 @@ fn spaced(code: &str) -> String {
 }
 
 pub(super) fn login_text(s: &Status) -> (bool, String) {
-    match (s.online, s.running, &s.error) {
-        (true, ..) => (true, "已连上网关".into()),
-        (false, true, Some(e)) => (false, format!("没有连上网关，正在重试：{e}")),
-        (false, true, None) => (false, "正在连接网关…".into()),
-        (false, false, Some(e)) => (false, format!("没有连上网关：{e}")),
-        (false, false, None) => (false, "连接远程电脑时会自动登录".into()),
-    }
+    (s.online, s.text())
 }
 
 impl MainView {

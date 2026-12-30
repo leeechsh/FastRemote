@@ -18,6 +18,10 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section {
+                NavigationLink("远程连接") { AccountView(home: appState.home) }
+            }
+
+            Section {
                 Picker("帧率", selection: settingsBinding.fps) {
                     ForEach(UulanConnectionSettings.fpsChoices, id: \.self) { f in
                         Text("\(f) fps").tag(f)

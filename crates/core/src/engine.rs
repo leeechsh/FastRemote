@@ -1,9 +1,11 @@
 //! The FastP2P engine (fastp2p_session.h): encrypted sessions between two devices that know each
 //! other by key, over whatever path a gateway helps them find. The library is loaded when it is
-//! first needed, from next to the program: a build without it works on the local network as before.
+//! first needed, from next to the program: a build without it works on the local network as before. In an
+//! iOS app it is linked in (build.rs).
 
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::io::{self, Read, Write};
+#[cfg(not(engine_linked))]
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -159,6 +161,14 @@ macro_rules! api {
         #[allow(non_snake_case)]
         struct Api { $($name: unsafe extern "C" fn($($t),*) $(-> $r)?,)* }
         impl Api {
+            #[cfg(engine_linked)]
+            fn linked() -> Api {
+                extern "C" {
+                    $(#[link_name = concat!("fastp2p_", stringify!($name))] fn $name($(_: $t),*) $(-> $r)?;)*
+                }
+                Api { $($name,)* }
+            }
+            #[cfg(not(engine_linked))]
             fn from(lib: &Library) -> Result<Api, String> {
                 Ok(Api { $($name: unsafe {
                     std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($t),*) $(-> $r)?>(lib.symbol(concat!("fastp2p_", stringify!($name)))?)
@@ -202,9 +212,10 @@ api! {
 }
 
 /// The loaded library. Never unloaded.
+#[cfg(not(engine_linked))]
 struct Library(*mut c_void);
 
-#[cfg(unix)]
+#[cfg(all(unix, not(engine_linked)))]
 impl Library {
     fn open(path: &std::path::Path) -> Result<Library, String> {
         use std::os::unix::ffi::OsStrExt;
@@ -244,10 +255,12 @@ impl Library {
     }
 }
 
+#[cfg(not(engine_linked))]
 const LIBRARY: &str = if cfg!(windows) { "fastp2p.dll" } else if cfg!(target_vendor = "apple") { "libfastp2p.dylib" } else { "libfastp2p.so" };
 
 /// Next to the program (in a Mac app also in Frameworks). Debug builds take another file with
 /// `FASTREMOTE_ENGINE`; a released one must not run code from wherever the environment says.
+#[cfg(not(engine_linked))]
 fn places() -> Vec<PathBuf> {
     let mut all = Vec::new();
     if let Some(p) = std::env::var_os("FASTREMOTE_ENGINE").map(PathBuf::from).filter(|p| cfg!(debug_assertions) && p.is_absolute()) {
@@ -262,6 +275,13 @@ fn places() -> Vec<PathBuf> {
     all
 }
 
+#[cfg(engine_linked)]
+fn api() -> Result<&'static Api, String> {
+    static API: OnceLock<Api> = OnceLock::new();
+    Ok(API.get_or_init(Api::linked))
+}
+
+#[cfg(not(engine_linked))]
 fn api() -> Result<&'static Api, String> {
     static API: OnceLock<Result<Api, String>> = OnceLock::new();
     API.get_or_init(|| {

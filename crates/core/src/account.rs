@@ -5,7 +5,8 @@
 //! key, which the gateway then checks with every login. A computer without a browser shows the
 //! address, and the person types the code the site shows into this program.
 //!
-//! The requests go out with the system's curl, as the update check's do.
+//! The requests go out with the system's curl, as the update check's do; a phone has none, and its
+//! app sends them (`set_http`).
 
 use ed25519_dalek::{Signer as _, SigningKey};
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// A test deployment: it changes to the public domain before release.
@@ -240,10 +242,11 @@ pub fn sign_in(l: &Login, signer: &dyn Signer) -> Result<Grant, String> {
             c
         }
         None => {
+            WOKE.store(false, Relaxed);
             let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("无法等待浏览器回来：{e}"))?;
             let port = listener.local_addr().map_err(|e| e.to_string())?.port();
             (l.open)(&address(&site, l.provider, port, &challenge(&verifier), &state, &device))?;
-            wait_for_code(&listener, &state, l.cancel, WAIT)?
+            wait_for_code(listener, &state, l.cancel, WAIT)?
         }
     };
     if l.cancel.load(Relaxed) {
@@ -369,28 +372,45 @@ fn curl() -> Command {
     Command::new("curl")
 }
 
-/// The answer of a JSON request: 200, or the site's reason in words.
-fn post(site: &str, path: &str, body: &Value) -> Result<Value, String> {
+/// Sends a JSON request (address, body), and returns the HTTP status and the answer.
+type Http = Box<dyn Fn(&str, &str) -> Result<(u16, String), String> + Send + Sync>;
+static HTTP: OnceLock<Http> = OnceLock::new();
+
+/// A phone's app sends the requests, with what its system has for it. It must not log them.
+pub fn set_http(f: Http) {
+    let _ = HTTP.set(f);
+}
+
+fn send(address: &str, body: &str) -> Result<(u16, String), String> {
+    if let Some(http) = HTTP.get() {
+        return http(address, body);
+    }
     let mut child = curl()
         .args(["--silent", "--show-error", "--max-time", "30", "--noproxy", "localhost,127.0.0.1"])
         .args(["--header", "Content-Type: application/json", "--user-agent", "FastRemote"])
         // The body holds the code and signatures: through the pipe, not the command line.
         .args(["--data-binary", "@-", "--write-out", "\n%{http_code}"])
-        .arg(format!("{site}{path}"))
+        .arg(address)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("运行 curl 失败：{e}"))?;
-    let _ = child.stdin.take().map(|mut i| i.write_all(body.to_string().as_bytes()));
+    let _ = child.stdin.take().map(|mut i| i.write_all(body.as_bytes()));
     let out = child.wait_with_output().map_err(|e| format!("运行 curl 失败：{e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
     let (answer, status) = text.rsplit_once('\n').unwrap_or(("", &text));
     let status: u16 = status.trim().parse().unwrap_or(0);
     if !out.status.success() || status == 0 {
-        return Err(format!("连不上登录网站（{}）", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
-    let v: Value = serde_json::from_str(answer).unwrap_or(Value::Null);
+    Ok((status, answer.to_string()))
+}
+
+/// The answer of a JSON request: 200, or the site's reason in words.
+fn post(site: &str, path: &str, body: &Value) -> Result<Value, String> {
+    let (status, answer) = send(&format!("{site}{path}"), &body.to_string()).map_err(|e| format!("连不上登录网站（{e}）"))?;
+    let v: Value = serde_json::from_str(&answer).unwrap_or(Value::Null);
     match (status, v["error"].as_str()) {
         (200, None) => Ok(v),
         (_, Some("wrong_time")) if v["time"].is_i64() => Err(format!("{WRONG_TIME}{}", v["time"])),
@@ -401,9 +421,18 @@ fn post(site: &str, path: &str, body: &Value) -> Result<Value, String> {
 
 // ---- the browser coming back ------------------------------------------------------
 
+static WOKE: AtomicBool = AtomicBool::new(false);
+
+/// The phone's app was asleep, for the person to look up a code in another one, say: a login that
+/// waits for the browser listens anew, since the system may have taken its port away.
+pub fn woke() {
+    WOKE.store(true, Relaxed);
+}
+
 /// The code from the browser that comes back with `state`. Other requests are answered and
 /// forgotten: they are no part of this login.
-fn wait_for_code(listener: &TcpListener, state: &str, cancel: &AtomicBool, wait: Duration) -> Result<String, String> {
+fn wait_for_code(mut listener: TcpListener, state: &str, cancel: &AtomicBool, wait: Duration) -> Result<String, String> {
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let end = Instant::now() + wait;
     loop {
@@ -412,6 +441,11 @@ fn wait_for_code(listener: &TcpListener, state: &str, cancel: &AtomicBool, wait:
         }
         if Instant::now() >= end {
             return Err("登录超时，请重新登录".into());
+        }
+        if WOKE.swap(false, Relaxed) {
+            drop(listener);
+            listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("无法等待浏览器回来：{e}"))?;
+            listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         }
         match listener.accept() {
             Ok((c, _)) => {
@@ -567,7 +601,7 @@ mod tests {
         let port = l.local_addr().unwrap().port();
         let cancel = Arc::new(AtomicBool::new(false));
         let c = cancel.clone();
-        (port, std::thread::spawn(move || wait_for_code(&l, "the-state-0123456789", &c, Duration::from_secs(10))), cancel)
+        (port, std::thread::spawn(move || wait_for_code(l, "the-state-0123456789", &c, Duration::from_secs(10))), cancel)
     }
 
     #[test]
@@ -583,6 +617,12 @@ mod tests {
         let (port, t, _) = waiting();
         assert!(get(port, "/callback?error=access_denied&state=the-state-0123456789").contains("已取消"));
         assert_eq!(t.join().unwrap(), Err(CANCELLED.into()));
+
+        let (port, t, _) = waiting();
+        woke();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(get(port, &format!("/callback?code={code}&state=the-state-0123456789")).starts_with("HTTP/1.1 200"));
+        assert_eq!(t.join().unwrap(), Ok(code.into()));
 
         let (_, t, cancel) = waiting();
         cancel.store(true, Relaxed);

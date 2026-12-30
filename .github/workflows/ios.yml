@@ -14,6 +14,7 @@ on:
       - "crates/core/**"
       - "crates/mobile-ffi/**"
       - "crates/p2p/**"
+      - "fastwire"
       - "vendor/**"
       - "Cargo.toml"
       - "host/Sources/UulanAppleCore/**"
@@ -28,6 +29,7 @@ on:
       - "crates/core/**"
       - "crates/mobile-ffi/**"
       - "crates/p2p/**"
+      - "fastwire"
       - "vendor/**"
       - "Cargo.toml"
       - "host/Sources/UulanAppleCore/**"
@@ -56,6 +58,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          submodules: true
 
       - name: Tag matches the app version
         if: startsWith(github.ref, 'refs/tags/ios-v')
@@ -81,6 +84,15 @@ jobs:
 
       - name: XcodeGen
         run: command -v xcodegen >/dev/null || brew install xcodegen
+
+      # The engine of remote connections (tools/build-ios-engine.sh) is built with these.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/cache@v4
+        with:
+          path: ~/fastp2p-dev/cross
+          key: engine-deps-ios-${{ hashFiles('fastwire/deps.lock.json', 'fastwire/scripts/build-deps.py') }}
 
       # The Rust library (tools/build-ios-ffi.sh), then the app archived for devices, unsigned.
       - name: Unsigned IPA

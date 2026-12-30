@@ -7,9 +7,9 @@ struct AboutView: View {
 
     var body: some View {
         List {
-            Section("uulan") {
+            Section("FastRemote") {
                 LabeledContent("版本", value: "\(AppVersion.display) · 协议 v\(P.version)")
-                LabeledContent("文件保存位置", value: "「文件」App › 我的设备 › uulan › Downloads")
+                LabeledContent("文件保存位置", value: "「文件」App › 我的设备 › FastRemote › Downloads")
             }
 
             Section {

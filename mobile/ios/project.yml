@@ -29,11 +29,14 @@ targets:
       - sdk: UniformTypeIdentifiers.framework
       # iroh (外网直连) looks for the name servers there.
       - sdk: SystemConfiguration.framework
+      # The engine of remote connections checks certificates with it; the login page.
+      - sdk: Security.framework
+      - sdk: AuthenticationServices.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.jizizr.uulan
         PRODUCT_NAME: UulanIOS
-        DISPLAY_NAME: uulan
+        DISPLAY_NAME: FastRemote
         # The iOS app's version, released on its own (independent of the desktop apps and of
         # Android): bump MARKETING_VERSION, commit, push the tag ios-v<version>
         # (.github/workflows/ios.yml checks that they match). tools/package-ios-ipa.sh sets the

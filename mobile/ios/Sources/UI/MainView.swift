@@ -1,6 +1,7 @@
 import SwiftUI
 
 private enum MainTab: String, CaseIterable, Identifiable {
+    case home
     case devices
     case settings
     case about
@@ -9,7 +10,8 @@ private enum MainTab: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .devices: return "设备"
+        case .home: return "首页"
+        case .devices: return "局域网"
         case .settings: return "设置"
         case .about: return "关于"
         }
@@ -17,7 +19,8 @@ private enum MainTab: String, CaseIterable, Identifiable {
 
     var systemImage: String {
         switch self {
-        case .devices: return "desktopcomputer"
+        case .home: return "house"
+        case .devices: return "wifi"
         case .settings: return "slider.horizontal.3"
         case .about: return "info.circle"
         }
@@ -27,7 +30,7 @@ private enum MainTab: String, CaseIterable, Identifiable {
 struct MainView: View {
     @ObservedObject var appState: AppState
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @State private var selectedTab: MainTab? = .devices
+    @State private var selectedTab: MainTab? = .home
 
     var body: some View {
         Group {
@@ -37,17 +40,25 @@ struct MainView: View {
                         Label(tab.title, systemImage: tab.systemImage)
                             .tag(tab)
                     }
-                    .navigationTitle("uulan")
+                    .navigationTitle("FastRemote")
                 } detail: {
                     NavigationStack {
-                        detailView(for: selectedTab ?? .devices)
+                        detailView(for: selectedTab ?? .home)
                     }
                 }
             } else {
                 TabView(selection: Binding(
-                    get: { selectedTab ?? .devices },
+                    get: { selectedTab ?? .home },
                     set: { selectedTab = $0 }
                 )) {
+                    NavigationStack {
+                        HomeView(appState: appState, home: appState.home) { selectedTab = .devices }
+                    }
+                    .tabItem {
+                        Label(MainTab.home.title, systemImage: MainTab.home.systemImage)
+                    }
+                    .tag(MainTab.home)
+
                     NavigationStack {
                         DevicesView(appState: appState)
                     }
@@ -94,6 +105,8 @@ struct MainView: View {
     @ViewBuilder
     private func detailView(for tab: MainTab) -> some View {
         switch tab {
+        case .home:
+            HomeView(appState: appState, home: appState.home) { selectedTab = .devices }
         case .devices:
             DevicesView(appState: appState)
         case .settings:

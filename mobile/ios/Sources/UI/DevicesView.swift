@@ -13,10 +13,10 @@ struct DevicesView: View {
         List {
             UpdateBannerSection(updates: appState.updates)
             lanSection
-            internetSection
+            if HomeBridge.hasCodes || appState.devices.contains(where: \.far) { internetSection }
             presetsSection
         }
-        .navigationTitle("设备")
+        .navigationTitle("局域网")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -53,7 +53,7 @@ struct DevicesView: View {
         return Section {
             ForEach(here) { row($0) }
             if here.isEmpty {
-                Text(!appState.looked ? "正在找…" : appState.onLan ? "没有搜到电脑，对方要开着 uulan" : "没连 Wi-Fi")
+                Text(!appState.looked ? "正在找…" : appState.onLan ? "没有搜到电脑，对方要开着 FastRemote" : "没连 Wi-Fi")
                     .foregroundStyle(.secondary)
             }
         } header: {
@@ -67,13 +67,15 @@ struct DevicesView: View {
     private var internetSection: some View {
         let away = appState.devices.filter(\.far)
         return Section {
-            CodeField { target = appState.device(at: $0) }
-            if away.isEmpty || showWhere {
-                WhereTheCodeIs()
+            if HomeBridge.hasCodes {
+                CodeField { target = appState.device(at: $0) }
+                if away.isEmpty || showWhere {
+                    WhereTheCodeIs()
+                }
             }
             ForEach(away) { row($0) }
         } header: {
-            AreaHeader(icon: "globe", name: "外网", action: away.isEmpty ? nil : "设备码在哪") {
+            AreaHeader(icon: "globe", name: "外网", action: away.isEmpty || !HomeBridge.hasCodes ? nil : "设备码在哪") {
                 withAnimation { showWhere.toggle() }
             }
         }
@@ -243,7 +245,7 @@ private struct ConnectSheet: View {
 }
 
 /// 有新版本时设备页顶上的提示。
-private struct UpdateBannerSection: View {
+struct UpdateBannerSection: View {
     @ObservedObject var updates: UpdateChecker
     @Environment(\.openURL) private var openURL
 
@@ -252,7 +254,7 @@ private struct UpdateBannerSection: View {
             Section {
                 VStack(alignment: .leading, spacing: 10) {
                     Label(
-                        update.nightly ? "有新的测试版（\(update.version)）" : "uulan 有新版本 \(update.version)",
+                        update.nightly ? "有新的测试版（\(update.version)）" : "FastRemote 有新版本 \(update.version)",
                         systemImage: "arrow.down.circle.fill"
                     )
                     .font(.headline)

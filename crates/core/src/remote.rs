@@ -9,7 +9,8 @@
 //! a FastPeer configuration someone picked (`import_login`), for a gateway of their own: the
 //! built-in gateway takes accounts only.
 
-use crate::account::{self, Grant, Signer};
+use crate::account::{self, Grant, Mate, Signer};
+use crate::config::SavedHost;
 use crate::engine::{self, Engine, Key, Priority, Session, ON_OPEN, ON_PENDING};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -239,6 +240,9 @@ fn read_book() -> Book {
         .unwrap_or_default();
     if check_node(&b.node).is_err() {
         b.node = default_node(DEVICE_NAME.get().map_or("", String::as_str), crate::device::id());
+        if cfg!(any(target_os = "ios", target_os = "android")) {
+            b.node = phone_node(&b.node);
+        }
     }
     b
 }
@@ -249,6 +253,14 @@ pub fn update_book(f: impl FnOnce(&mut Book)) -> Result<(), String> {
     f(&mut b);
     let bytes = serde_json::to_vec_pretty(&b).map_err(|e| e.to_string())?;
     write_private(&dir()?.join("remote.json"), &bytes)
+}
+
+/// What the names of phones begin with. No computer's own name has a `_`, so the others of the
+/// account know by it that there is nothing to control.
+const PHONE: &str = "phone_";
+
+fn is_phone(node: &str) -> bool {
+    node.starts_with(PHONE)
 }
 
 /// From the computer's name, with a few digits of its id: names must differ within a network, and
@@ -264,6 +276,12 @@ fn default_node(name: &str, id: &str) -> String {
     n.truncate(20);
     let n = n.trim_matches('-');
     format!("{}-{}", if n.is_empty() { "FastRemote" } else { n }, &id[..6])
+}
+
+/// Of a phone that would be called `node`. The digits at its end stay.
+fn phone_node(node: &str) -> String {
+    let over = (PHONE.len() + node.len()).saturating_sub(31);
+    format!("{PHONE}{}", &node[over..])
 }
 
 /// Written whole or not at all, for this user only.
@@ -397,7 +415,8 @@ pub fn mates() -> Vec<account::Mate> {
     if v["key"].as_str() != Some(a.key.as_str()) {
         return Vec::new();
     }
-    serde_json::from_value(v["devices"].clone()).unwrap_or_default()
+    let all: Vec<Mate> = serde_json::from_value(v["devices"].clone()).unwrap_or_default();
+    all.into_iter().filter(|m| !is_phone(&m.node)).collect()
 }
 
 /// Asks the login site which other computers the account has, and keeps the answer. `host`: the
@@ -411,9 +430,45 @@ pub fn refresh_mates(host: Option<&(dyn Signer + Send)>) -> Result<Vec<account::
         _ => return Err("登录时用的是后台服务的密钥，现在联系不上后台服务".into()),
     };
     let mine = [own_node(), book().node];
-    let list: Vec<account::Mate> = account::devices(&a.site, signer)?.into_iter().filter(|m| check_node(&m.node).is_ok() && !mine.contains(&m.node)).collect();
+    let list: Vec<account::Mate> = account::devices(&a.site, signer)?.into_iter().filter(|m| check_node(&m.node).is_ok() && !is_phone(&m.node) && !mine.contains(&m.node)).collect();
     write_private(&dir()?.join(MATES), json!({ "key": a.key, "devices": list }).to_string().as_bytes())?;
     Ok(list)
+}
+
+/// One of 我的设备 on 首页.
+#[derive(Clone, Debug, Serialize)]
+pub struct Mine {
+    pub node: String,
+    /// "": nobody gave it one.
+    pub name: String,
+    pub saved: Option<SavedHost>,
+    pub paired: bool,
+    /// The account has it.
+    pub mate: bool,
+}
+
+/// The computers reached through the gateway, each once: paired ones, those of the account
+/// (`mates`), and those connected to before (`hosts`). The one used last comes first. `me`: what
+/// this device is called.
+pub fn my_devices(book: &Book, mates: &[Mate], hosts: &[SavedHost], me: &[&str]) -> Vec<Mine> {
+    let mut all: Vec<Mine> = Vec::new();
+    let mut add = |node: &str, name: &str, paired: bool, mate: bool| {
+        let i = all.iter().position(|d| d.node == node).unwrap_or_else(|| {
+            let saved = hosts.iter().find(|h| node_of(&h.addr) == Some(node)).cloned();
+            all.push(Mine { node: node.into(), name: String::new(), saved, paired: false, mate: false });
+            all.len() - 1
+        });
+        let d = &mut all[i];
+        if d.name.is_empty() {
+            d.name = name.into();
+        }
+        (d.paired, d.mate) = (d.paired | paired, d.mate | mate);
+    };
+    book.hosts.iter().for_each(|p| add(&p.node, &p.name, true, false));
+    mates.iter().filter(|m| !me.contains(&m.node.as_str())).for_each(|m| add(&m.node, &m.name, false, true));
+    hosts.iter().filter_map(|h| Some((node_of(&h.addr)?, h))).for_each(|(node, h)| add(node, &h.name, false, false));
+    all.sort_by_key(|d| std::cmp::Reverse(d.saved.as_ref().map_or(0, |h| h.last_used)));
+    all
 }
 
 /// Whether the devices of this computer's account may control it unpaired. Signed in with an
@@ -778,6 +833,14 @@ pub fn stop() {
     drop(old);
 }
 
+/// The phone's app is about to be suspended: the engine goes, since its connections would be dead
+/// when the app comes back, and nobody could tell. A session then breaks off like one that lost its
+/// network, and is taken up again.
+pub fn rest() {
+    let old = ENGINE.lock().unwrap().take();
+    drop(old);
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Status {
@@ -785,6 +848,19 @@ pub struct Status {
     pub running: bool,
     pub online: bool,
     pub error: Option<String>,
+}
+
+impl Status {
+    /// For the person.
+    pub fn text(&self) -> String {
+        match (self.online, self.running, &self.error) {
+            (true, ..) => "已连上网关".into(),
+            (false, true, Some(e)) => format!("没有连上网关，正在重试：{e}"),
+            (false, true, None) => "正在连接网关…".into(),
+            (false, false, Some(e)) => format!("没有连上网关：{e}"),
+            (false, false, None) => "连接远程电脑时会自动登录".into(),
+        }
+    }
 }
 
 pub fn status() -> Status {
@@ -1233,6 +1309,29 @@ mod tests {
             assert!(check_node(&n).is_ok(), "{n}");
         }
         assert_eq!(default_node("Jane's Mac", "0123456789"), "Jane-s-Mac-012345");
+    }
+
+    #[test]
+    fn a_phone_is_told_by_its_name() {
+        for name in ["", "iPhone", "Somebody's very long iPhone name"] {
+            let n = phone_node(&default_node(name, "0123456789"));
+            assert!(check_node(&n).is_ok() && is_phone(&n) && n.ends_with("-012345"), "{n}");
+        }
+        assert_eq!(phone_node("iPhone-012345"), "phone_iPhone-012345");
+        assert!(!is_phone(&default_node("phone_1", "0123456789")));
+    }
+
+    #[test]
+    fn every_computer_of_mine_once() {
+        let paired = |node: &str| Paired { node: node.into(), ..Default::default() };
+        let mate = |node: &str, name: &str| Mate { node: node.into(), name: name.into() };
+        let saved = |addr: &str, name: &str, last_used| SavedHost { addr: addr.into(), name: name.into(), last_used, ..Default::default() };
+        let book = Book { node: "This-Mac-1".into(), hosts: vec![paired("Office-1")], ..Default::default() };
+        let mates = [mate("This-Mac-1", "me"), mate("Office-1", "办公室"), mate("Studio-1", "")];
+        let hosts = [saved("192.0.2.4", "nas", 9), saved("fastpeer:Old-PC-1", "旧电脑", 1), saved("fastpeer:Studio-1", "studio", 5)];
+        let got = my_devices(&book, &mates, &hosts, &["This-Mac-1"]);
+        let short: Vec<_> = got.iter().map(|d| (d.node.as_str(), d.name.as_str(), d.paired, d.mate, d.saved.is_some())).collect();
+        assert_eq!(short, [("Studio-1", "studio", false, true, true), ("Old-PC-1", "旧电脑", false, false, true), ("Office-1", "办公室", true, true, false)]);
     }
 
     #[test]

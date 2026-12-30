@@ -4,6 +4,7 @@
 use super::*;
 use std::sync::mpsc::{channel, Sender};
 use std::time::Instant;
+pub use uulan_core::remote::Mine;
 use uulan_core::remote::{self, AccountInfo, Book, HostState, PairStep, Status};
 
 /// What the pages show, read once a second (state files, the engine, on Windows the service).
@@ -24,42 +25,6 @@ pub struct RemoteView {
     pub mates: Vec<uulan_core::account::Mate>,
     /// Those that came with another key than before: the person has to say that it is all right.
     pub new_keys: Vec<String>,
-}
-
-/// One of 我的设备 on 首页.
-#[derive(Clone, Debug)]
-pub struct Mine {
-    pub node: String,
-    /// "": nobody gave it one.
-    pub name: String,
-    pub saved: Option<SavedHost>,
-    pub paired: bool,
-    /// The account has it.
-    pub mate: bool,
-}
-
-/// The computers reached through the gateway, each once: paired ones, those of the account, and
-/// those connected to before. The one used last comes first.
-fn my_devices(r: &RemoteView, hosts: &[SavedHost]) -> Vec<Mine> {
-    let mut all: Vec<Mine> = Vec::new();
-    let mut add = |node: &str, name: &str, paired: bool, mate: bool| {
-        let i = all.iter().position(|d| d.node == node).unwrap_or_else(|| {
-            let saved = hosts.iter().find(|h| node_of(&h.addr) == Some(node)).cloned();
-            all.push(Mine { node: node.into(), name: String::new(), saved, paired: false, mate: false });
-            all.len() - 1
-        });
-        let d = &mut all[i];
-        if d.name.is_empty() {
-            d.name = name.into();
-        }
-        (d.paired, d.mate) = (d.paired | paired, d.mate | mate);
-    };
-    let me = [r.book.node.as_str(), r.host.node.as_str()];
-    r.book.hosts.iter().for_each(|p| add(&p.node, &p.name, true, false));
-    r.mates.iter().filter(|m| !me.contains(&m.node.as_str())).for_each(|m| add(&m.node, &m.name, false, true));
-    hosts.iter().filter_map(|h| Some((node_of(&h.addr)?, h))).for_each(|(node, h)| add(node, &h.name, false, false));
-    all.sort_by_key(|d| std::cmp::Reverse(d.saved.as_ref().map_or(0, |h| h.last_used)));
-    all
 }
 
 /// How often the login site is asked again which computers the account has.
@@ -359,7 +324,8 @@ impl AppState {
     }
 
     pub fn my_devices(&self) -> Vec<Mine> {
-        my_devices(&self.remote, &self.cfg.hosts)
+        let r = &self.remote;
+        remote::my_devices(&r.book, &r.mates, &self.cfg.hosts, &[&r.book.node, &r.host.node])
     }
 
     /// The person says that the other key is their computer's.
@@ -424,26 +390,6 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
-    use super::{my_devices, Book, RemoteView, SavedHost};
-    use uulan_core::account::Mate;
-    use uulan_core::remote::Paired;
-
-    #[test]
-    fn every_computer_of_mine_once() {
-        let paired = |node: &str| Paired { node: node.into(), ..Default::default() };
-        let mate = |node: &str, name: &str| Mate { node: node.into(), name: name.into() };
-        let saved = |addr: &str, name: &str, last_used| SavedHost { addr: addr.into(), name: name.into(), last_used, ..Default::default() };
-        let r = RemoteView {
-            book: Book { node: "This-Mac-1".into(), hosts: vec![paired("Office-1")], ..Default::default() },
-            mates: vec![mate("This-Mac-1", "me"), mate("Office-1", "办公室"), mate("Studio-1", "")],
-            ..Default::default()
-        };
-        let hosts = [saved("192.0.2.4", "nas", 9), saved("fastpeer:Old-PC-1", "旧电脑", 1), saved("fastpeer:Studio-1", "studio", 5)];
-        let got = my_devices(&r, &hosts);
-        let short: Vec<_> = got.iter().map(|d| (d.node.as_str(), d.name.as_str(), d.paired, d.mate, d.saved.is_some())).collect();
-        assert_eq!(short, [("Studio-1", "studio", false, true, true), ("Old-PC-1", "旧电脑", false, false, true), ("Office-1", "办公室", true, true, false)]);
-    }
-
     #[test]
     fn the_controlling_computers_node() {
         assert_eq!(super::peer_node("书房（fastpeer:Study-PC） · 1920×1080 · DELL").as_deref(), Some("Study-PC"));

@@ -6,6 +6,10 @@ cd "$ROOT"
 
 export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-16.0}"
 
+# The engine of remote connections, linked in.
+"$ROOT/tools/build-ios-engine.sh"
+export FASTREMOTE_ENGINE_LIBS="$ROOT/target/ios-engine"
+
 echo "Building uulan-mobile-ffi for iOS (device + simulator, deployment target $IPHONEOS_DEPLOYMENT_TARGET)..."
 # The crate is a Rust library (the Mac app links it as one); the static library is asked for here.
 for target in aarch64-apple-ios aarch64-apple-ios-sim; do
@@ -18,9 +22,11 @@ HEADERS_DIR="$STAGE_DIR/include"
 mkdir -p "$HEADERS_DIR"
 
 cp -f "$ROOT/crates/mobile-ffi/include/uulan_mobile.h" "$HEADERS_DIR/uulan_mobile.h"
+cp -f "$ROOT/crates/mobile-ffi/include/fastremote_mobile.h" "$HEADERS_DIR/fastremote_mobile.h"
 cat > "$HEADERS_DIR/module.modulemap" <<'EOF'
 module UulanMobileFFI {
     header "uulan_mobile.h"
+    header "fastremote_mobile.h"
     export *
 }
 EOF

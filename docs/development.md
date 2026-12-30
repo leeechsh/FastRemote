@@ -22,6 +22,8 @@
 - `installer`：Windows 安装包（NSIS）。
 - `fastwire`：经 FastPeer 连接用的网络引擎，git 子模块（[FastWire](https://github.com/leeechsh/FastWire)）。CI 用它编出
   `libfastp2p`，和程序一起打包，运行时加载；只编译程序本身不需要它。取源码：`git submodule update --init`。
+  iOS 不能加载动态库，引擎编成静态库链接进应用：`tools/build-ios-ffi.sh` 会先运行 `tools/build-ios-engine.sh`，
+  第一次要下载并编译它的依赖（需要 CMake 和 Python 3.11 以上）。
   换引擎就是移动这个子模块。
 
 协议见 [PROTOCOL.md](../PROTOCOL.md)，会话窗口的界面约定见 [UI_SPEC.md](../UI_SPEC.md)。
