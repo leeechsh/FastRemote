@@ -1,4 +1,5 @@
 import AuthenticationServices
+import Network
 import SwiftUI
 import UIKit
 
@@ -46,7 +47,11 @@ final class HomeModel: ObservableObject {
     private var observers: [NSObjectProtocol] = []
     private var background = UIBackgroundTaskIdentifier.invalid
     private var inBackground = false
-    private var networkWork: DispatchWorkItem?
+    private let network = NWPathMonitor()
+    private var place: String?
+    private var lastPlace: String?
+    /// Where the engine was started. nil: not known yet.
+    private var engineAt: String?
 
     /// How often the login site is asked again which computers the account has.
     private static let matesAgain: TimeInterval = 180
@@ -67,6 +72,11 @@ final class HomeModel: ObservableObject {
                 MainActor.assumeIsolated { self?.wakeUp() }
             },
         ]
+        network.pathUpdateHandler = { [weak self] path in
+            let place = Self.place(of: path)
+            MainActor.assumeIsolated { self?.place = place }
+        }
+        network.start(queue: .main)
         look()
         warmUp()
         watch()
@@ -80,6 +90,7 @@ final class HomeModel: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self, self.app?.activeSession == nil else { return }
                 self.look()
+                self.followNetwork()
             }
         }
     }
@@ -128,12 +139,12 @@ final class HomeModel: ObservableObject {
     private func fallAsleep() {
         inBackground = true
         timer?.invalidate()
-        networkWork?.cancel()
         endBackground()
         background = UIApplication.shared.beginBackgroundTask(withName: "engine") { [weak self] in
             // Out of time: at once.
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.engineAt = nil
                 self.work.sync { HomeBridge.rest() }
                 self.endBackground()
             }
@@ -143,6 +154,7 @@ final class HomeModel: ObservableObject {
         let busy = app?.activeSession != nil || app?.isConnecting == true || pairing != nil
         DispatchQueue.main.asyncAfter(deadline: .now() + (busy ? Self.staysAwake : 0)) { [weak self] in
             guard let self, self.inBackground, self.background == task else { return }
+            self.engineAt = nil
             self.work.async {
                 HomeBridge.rest()
                 // (The session hears of its end, and will be taken up again.)
@@ -167,19 +179,32 @@ final class HomeModel: ObservableObject {
         warmUp()
     }
 
-    /// The phone is on another network: the engine starts anew there. A session is left to find its
-    /// own way.
-    func networkChanged() {
-        networkWork?.cancel()
-        let again = DispatchWorkItem { [weak self] in
-            guard let self, self.state.running, !self.inBackground, self.pairing == nil,
-                  let app = self.app, app.activeSession == nil, !app.isConnecting
-            else { return }
-            self.work.async { HomeBridge.rest() }
-            self.warmUp()
+    /// On another network the engine starts anew. A session is left to find its own way; this follows
+    /// when it is over. Called every second: a network counts once it stays.
+    private func followNetwork() {
+        guard let place, place == lastPlace else {
+            lastPlace = place
+            return
         }
-        networkWork = again
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: again)
+        guard engineAt != place, state.running else { return }
+        if engineAt != nil {
+            guard pairing == nil, let app, app.activeSession == nil, !app.isConnecting else { return }
+            work.async { HomeBridge.rest() }
+            warmUp()
+        }
+        engineAt = place
+    }
+
+    /// Which network this is. The system tells of much else that changes (its cost, IPv6 coming and
+    /// going, cells), which is no reason to start anew. nil: none.
+    nonisolated private static func place(of path: NWPath) -> String? {
+        guard path.status == .satisfied, let card = path.availableInterfaces.first else { return nil }
+        if card.type == .cellular { return "cellular" }
+        let routers = path.gateways.compactMap { gateway -> String? in
+            guard case .hostPort(.ipv4(let address), _) = gateway else { return nil }
+            return "\(address)"
+        }
+        return ([card.name] + routers.sorted()).joined(separator: " ")
     }
 
     // MARK: - The account

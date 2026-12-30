@@ -257,7 +257,6 @@ final class AppState: ObservableObject {
         network = NetworkWatch { [weak self] onLan in
             MainActor.assumeIsolated {
                 self?.onLan = onLan
-                self?.home.networkChanged()
                 if self?.activeSession == nil { self?.refreshDiscovery() }
             }
         }
