@@ -52,6 +52,7 @@ const LOGIN_WAIT: Duration = Duration::from_secs(20);
 const ANSWER_WAIT: Duration = Duration::from_secs(65);
 /// How long the host, once it has allowed a device, waits for the code to be typed there.
 const CODE_WAIT: Duration = Duration::from_secs(120);
+const SAY_PAIRED: Duration = Duration::from_millis(300);
 
 /// 8 to 31 letters, digits, `-` and `_`: what a gateway takes as a name.
 pub fn check_node(name: &str) -> Result<&str, &'static str> {
@@ -1131,12 +1132,18 @@ pub fn pair(node: &str, step: impl Fn(PairStep), typed: Receiver<String>) -> Res
             return Err(explain(node, engine::ETIMEDOUT, ""));
         }
     }
-    update_book(|b| {
+    let noted = update_book(|b| {
         b.seen.retain(|p| p.node != node);
         put(&mut b.hosts, Paired { key: hex(&key), node: node.into(), name: String::new(), added: crate::config::unix_now() })
-    })?;
+    });
+    if let Err(e) = noted {
+        s.close(CLOSE_CODE, "not saved", Duration::from_millis(300));
+        return Err(e);
+    }
     NEW_KEYS.lock().unwrap().retain(|n| n != node);
-    s.close(0, "paired", Duration::from_millis(300));
+    s.close(0, "paired", SAY_PAIRED);
+    // A program that ends right after this would take the news with it.
+    std::thread::sleep(SAY_PAIRED);
     Ok(())
 }
 
@@ -1277,7 +1284,7 @@ pub fn host_pair(s: &Session, name: &str) -> Result<Paired, String> {
                 s.wait(0, Duration::from_millis(200));
             }
             match s.info() {
-                i if i.closed && i.close_code == 0 => Ok(p),
+                i if i.closed && !gave_up(i.close_code) => Ok(p),
                 i => {
                     s.close(CLOSE_REFUSED, "no code", Duration::from_millis(300));
                     // As it was: a device that was paired already stays so.
@@ -1290,6 +1297,13 @@ pub fn host_pair(s: &Session, name: &str) -> Result<Paired, String> {
             }
         }
     }
+}
+
+/// Whether the viewer said that the code was not typed. If the session ended by itself (a code of
+/// the engine, below 0) it may well have been, and the viewer then has this computer among its own.
+/// The person here allowed that device, so it stays.
+fn gave_up(close_code: i32) -> bool {
+    close_code > 0
 }
 
 // ---- file connections of the viewer -----------------------------------------------
@@ -1324,6 +1338,14 @@ pub(crate) fn file_stream(token: u32) -> Option<engine::Stream> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_viewers_word_undoes_a_pairing() {
+        assert!(gave_up(CLOSE_CODE));
+        for ended in [0, engine::ECLOSED, engine::EUNREACH, engine::ETIMEDOUT] {
+            assert!(!gave_up(ended), "{ended}");
+        }
+    }
 
     #[test]
     fn addresses_and_names() {

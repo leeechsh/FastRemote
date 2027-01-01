@@ -268,6 +268,44 @@ def lost(p):
     return f"ended after {took:.1f} s"
 
 
+def unheard(p):
+    """The code is typed while the network is down, and the viewer leaves: the host never hears that
+    it was right. They are paired all the same."""
+    p.host()
+    v = p.run("pair", "pair", p.d / alpha, bravo)
+    code = p.until(bravo, r"^CODE (\d{6})", 40)[1]
+    time.sleep(4)  # the host allows it after 2 s
+    for n in p.net.networks.values():
+        n.down = True
+    v.stdin.write(code.encode() + b"\n")
+    v.stdin.flush()
+    p.until("pair", "^PAIRED", 20)
+    v.wait(20)
+    for n in p.net.networks.values():
+        n.down = False
+    said = p.until(bravo, "^remote: (?:not )?paired with .*", 25)[0]
+    p.view(5)
+    p.picture()
+    p.done(1000)
+    return said
+
+
+def another_code(p):
+    """Typed wrong to the end: the host forgets that it allowed this device."""
+    p.host()
+    v = p.run("pair", "pair", p.d / alpha, bravo)
+    code = int(p.until(bravo, r"^CODE (\d{6})", 40)[1])
+    time.sleep(4)
+    v.stdin.write(f"{(code + 1) % 1000000:06}\n".encode() * 3)
+    v.stdin.flush()
+    p.until("pair", "^NOT PAIRED .*配对码不一致", 20)
+    said = p.until(bravo, "^remote: (?:not )?paired with .*", 20)[0]
+    book = json.loads((p.d / bravo / "remote.json").read_text())
+    if "not paired" not in said or book["viewers"]:
+        raise Bad([said, book["viewers"]])
+    return said
+
+
 def refused(words):
     def case(p):
         p.run("pair", "pair", p.d / alpha, bravo)
@@ -328,6 +366,8 @@ CASES = {
     "a slow path that loses packets": (slow, dict(net=Slow)),
     "the network fails for good": (lost, {}),
     "guessing the password": (guessing, {}),
+    "the end of pairing gets lost": (unheard, {}),
+    "another code is typed": (another_code, {}),
     "a computer of the account with another key": (another_key, {}),
     "the other device is offline": (refused("不在线"), {}),
     "no path at all": (lambda p: (p.host(), refused("没有可用的中继")(p))[1], dict(direct=False)),
